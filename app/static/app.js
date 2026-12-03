@@ -6,10 +6,10 @@ const els = {
   using: $("using"), setup: $("setup"), composer: $("composer"), composerNote: $("composer-note"), input: $("input"), send: $("send"),
   reasoning: $("reasoning"), length: $("length"), layout: $("layout"), reader: $("reader"), readerBody: $("reader-body"),
   search: $("search"), searchForm: $("search-form"), dialog: $("models"), modelsList: $("models-list"),
-  modelsIntro: $("models-intro"), announce: $("announce"), libraryBtn: $("library-btn"),
+  modelsIntro: $("models-intro"), engine: $("engine"), announce: $("announce"), libraryBtn: $("library-btn"),
 };
 let state = null;          // last /api/status
-let currentModel = null;   // Ollama name of the model answering
+let currentModel = null;   // id of the model answering, in whichever engine is selected
 let conversation = null;
 let busy = null;           // AbortController while an answer streams
 let pollTimer = null;
@@ -36,6 +36,31 @@ const stored = (key) => (profile && !profile.startsWith("{{") ? `${profile}:${ke
 function remember(key, value) { try { localStorage.setItem(stored(key), value); } catch { /* private window */ } }
 function recall(key) { try { return localStorage.getItem(stored(key)); } catch { return null; } }
 function announce(text) { els.announce.textContent = ""; setTimeout(() => { els.announce.textContent = text; }, 50); }
+const engineLabel = () => state?.engine_label || (state?.engine === "lmstudio" ? "LM Studio" : "Ollama");
+function engineInstallText() {
+  if (state?.engine === "lmstudio") {
+    return `LM Studio isn't installed. Install it from <a href="https://lmstudio.ai/download" target="_blank" rel="noopener">lmstudio.ai/download</a>, then open Survival LLM again.`;
+  }
+  return `Ollama isn't installed. Install it from <a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com/download</a>, then open Survival LLM again.`;
+}
+function engineSetupText() {
+  if (state?.engine === "lmstudio") {
+    return `Survival LLM can run the AI with the free LM Studio app. Install it while you have internet:
+      <a href="https://lmstudio.ai/download" target="_blank" rel="noopener">lmstudio.ai/download</a>, then turn on the
+      local server (Developer tab, or the <code>lms</code> command). Setup carries on by itself once LM Studio is running.`;
+  }
+  return `Survival LLM runs the AI with Ollama. Install it while you have internet:
+    <a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com/download</a>.
+    Setup carries on by itself once Ollama is running.`;
+}
+async function setEngine(name) {
+  if (!name || name === state?.engine) return;
+  const resp = await api("/api/engine", { method: "POST", body: JSON.stringify({ engine: name }) });
+  if (!resp.ok) return;
+  currentModel = null;  // the other engine's model ids are different
+  setupSig = "";
+  await loadStatus();
+}
 
 // Server-sent events from a POST response body (": tick" heartbeat lines are ignored).
 async function* events(resp) {
@@ -110,7 +135,7 @@ function md(src) {
 const nameOf = (model) => (state?.models.find((m) => m.model === model)?.name) || model || "none yet";
 const jobFor = (key) => state?.downloads.find((d) => d.key === key);
 const activeJobs = () => (state?.downloads || []).filter((d) => ["starting", "downloading", "unpacking"].includes(d.status));
-const isReady = () => state && state.ollama && state.models.length && state.library;
+const isReady = () => state && state.engine_up && state.models.length && state.library;
 const isLoaded = (model) => !!model && (state?.loaded || []).includes(model.replace(/:latest$/, ""));
 
 async function loadStatus() {
@@ -146,7 +171,7 @@ async function loadStatus() {
 
 function schedulePoll() {
   clearTimeout(pollTimer);
-  const quick = activeJobs().length || state?.setup || state?.warming.length || state?.ollama_starting || !state?.ollama;
+  const quick = activeJobs().length || state?.setup || state?.warming.length || state?.engine_starting || !state?.engine_up;
   pollTimer = setTimeout(loadStatus, quick ? 1500 : isReady() ? 15000 : 6000);
 }
 
@@ -158,11 +183,11 @@ function renderStatus() {
   const s = state;
   if (s.setup) {
     setStatus("warn", `Setting up: ${setupSteps(s).pct}% downloaded`);
-  } else if (!s.ollama) {
-    setStatus(s.ollama_installed ? "warn" : "off", s.ollama_installed
-      ? (s.ollama_starting ? "Starting the AI engine…"
-        : `The AI engine (Ollama) isn't running · <button class="link" type="button" id="status-start">Start it</button>`)
-      : "Setup not finished: the AI engine is needed");
+  } else if (!s.engine_up) {
+    setStatus(s.engine_installed ? "warn" : "off", s.engine_installed
+      ? (s.engine_starting ? `Starting ${engineLabel()}…`
+        : `${engineLabel()} isn't running · <button class="link" type="button" id="status-start">Start it</button>`)
+      : engineInstallText());
   } else if (!s.models.length || !s.library) {
     const missing = [!s.models.length && "an AI model", !s.library && "the library"].filter(Boolean).join(" and ");
     setStatus("warn", s.library || s.models.length ? `Setup not finished: needs ${missing}` : "Not set up yet");
@@ -252,8 +277,8 @@ function modelRows(container, { onlyFitting = false } = {}) {
       const pct = job.total ? Math.round((job.completed / job.total) * 100) : 0;
       action.innerHTML = `<progress max="100" value="${pct}" aria-label="Downloading ${esc(c.name)}"></progress>
         <p class="meta">${job.total ? `${(job.completed / 1e9).toFixed(1)} of ${(job.total / 1e9).toFixed(1)} GB` : "Starting…"}</p>`;
-    } else if (!state.ollama) {
-      action.innerHTML = `<p class="meta">Start the AI engine first</p>`;
+    } else if (!state.engine_up) {
+      action.innerHTML = `<p class="meta">Start ${esc(engineLabel())} first</p>`;
     } else if (!c.fits_disk) {
       action.innerHTML = `<p class="meta">Needs ${c.gb + 5} GB free disk; ${state.disk_free_gb} GB free</p>`;
     } else if (c.fits || onlyFitting) {
@@ -285,11 +310,11 @@ function modelRows(container, { onlyFitting = false } = {}) {
 }
 
 function renderModels() {
-  const engine = state.engine?.running;
   els.modelsIntro.textContent = `This ${state.machine.os} computer has ${state.machine.ram_gb} GB of memory (RAM) and `
     + `${state.disk_free_gb} GB of free disk space. Bigger models know more but need more memory and are slower. `
-    + "Download while you have internet, and leave Survival LLM open until it finishes; an interrupted download picks up where it left off."
-    + (engine ? ` AI engine: Ollama ${engine.version}, ${engine.ours ? "built into Survival LLM" : "the Ollama app running on this computer"}.` : "");
+    + "Download while you have internet, and leave Survival LLM open until it finishes; an interrupted download picks up where it left off. "
+    + `Models are downloaded and run by ${engineLabel()}.`;
+  if (els.engine && els.engine.value !== (state.engine || "ollama")) els.engine.value = state.engine || "ollama";
   modelRows(els.modelsList);
 }
 function openModels() {
@@ -331,8 +356,18 @@ function renderLibraryMissing(setupShown) {
 // ---------- first-run setup: choose a library and an AI, then one download that finishes on its own ----------
 const TYPICAL_SPEED = 50e6 / 8;  // bytes a second on typical home internet (50 Mb/s), for estimates before it starts
 const busyJob = (job) => job && ["starting", "downloading", "unpacking"].includes(job.status);
-const bare = (model) => (model || "").replace(/:latest$/, "");
-const hasModel = (model) => !!model && state.models.some((m) => bare(m.model) === bare(model));
+const bare = (model) => (model || "").replace(/:latest$/, "").split("@")[0];
+const modelLeaf = (model) => bare(model).split("/").pop().replace(/-gguf$/i, "").replace(/-mlx$/i, "");
+// A catalog id and the key LM Studio lists can differ by a publisher prefix and a size suffix.
+const sameModel = (a, b) => {
+  const fold = (model) => modelLeaf(model).toLowerCase().replace(/_/g, "-");
+  const x = fold(a), y = fold(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const piece = (short, long) => long.startsWith(short + "-") || long.endsWith("-" + short) || long.includes("-" + short + "-");
+  return piece(x, y) || piece(y, x);
+};
+const hasModel = (model) => !!model && state.models.some((m) => sameModel(m.model, model));
 const cap = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 const gbText = (bytes) => `${(bytes / 1e9).toFixed(1)} GB`;
 const speedText = (bytesPerSecond) => {  // in megabits a second (Mb/s), like internet plans
@@ -392,18 +427,17 @@ function setupModels(s) {
 
 function chooseView(s) {
   const packs = s.packs || [], models = setupModels(s);
-  const aiUnknown = !s.ollama && s.ollama_installed;  // its engine is starting: which models it has isn't known yet
+  const aiUnknown = !s.engine_up && s.engine_installed;  // LM Studio is starting: which models it has isn't known yet
   needs = { library: !s.library, ai: !aiUnknown && !s.models.length };
   if (needs.library && !packs.some((p) => p.id === choice.pack)) choice.pack = (packs.find((p) => p.id === "lite") || packs[0])?.id || null;
-  if (needs.ai && !models.some((m) => m.model === choice.model && m.pickable)) {
+  if (needs.ai && !models.some((m) => sameModel(m.model, choice.model) && m.pickable)) {
     choice.model = (models.find((m) => m.recommended && m.pickable) || models.find((m) => m.pickable))?.model || null;
   }
   const pack = needs.library ? packs.find((p) => p.id === choice.pack) : null;
-  const model = needs.ai ? models.find((m) => m.model === choice.model && m.pickable) : null;
-  const engineGB = needs.ai && !s.ollama_installed && s.engine?.downloadable ? s.engine.gb : 0;
+  const model = needs.ai ? models.find((m) => sameModel(m.model, choice.model) && m.pickable) : null;
   const modelGB = model && !model.installed ? model.gb : 0;
-  const downloadGB = (pack?.gb || 0) + modelGB + engineGB;
-  const diskGB = Math.ceil((pack?.disk_gb || 0) + modelGB + engineGB * 2.5 + 5);  // 5: room to spare afterwards
+  const downloadGB = (pack?.gb || 0) + modelGB;
+  const diskGB = Math.ceil((pack?.disk_gb || 0) + modelGB + 5);  // 5: room to spare afterwards
 
   let lib;
   if (!needs.library) lib = `<p class="ob-done">Already on this computer: ${s.library.articles.toLocaleString()} articles.</p>`;
@@ -427,8 +461,8 @@ function chooseView(s) {
 
   let ai;
   if (aiUnknown) {
-    ai = s.ollama_starting ? `<p class="meta">Getting the AI engine ready… (a few seconds)</p>`
-      : `<p>The AI engine didn't start. <button class="ghost" type="button" id="start-ollama">Start it again</button></p>`;
+    ai = s.engine_starting ? `<p class="meta">Starting ${esc(engineLabel())}… (a few seconds)</p>`
+      : `<p>${esc(engineLabel())} didn't start. <button class="ghost" type="button" id="start-engine">Start it again</button></p>`;
   } else if (!needs.ai) {
     ai = `<p class="ob-done">Already on this computer: ${esc(nameOf(currentModel || s.models[0].model))}. You can change it any time with Model at the top.</p>`;
   } else {
@@ -438,7 +472,7 @@ function chooseView(s) {
         : !m.fits_disk && !m.installed ? `Needs ${m.gb + 5} GB of free disk space; this computer has ${s.disk_free_gb} GB`
         : m.installed ? "Already on this computer" : `${cap(timeText((m.gb * 1e9) / TYPICAL_SPEED))} to download`
           + (m.preview_cached ? " (seconds in this preview: it's on this Mac)" : "");
-      return option("model", m.model, m.model === choice.model && m.pickable, m.pickable, `<span class="ob-name">${esc(m.name)}</span>
+      return option("model", m.model, sameModel(m.model, choice.model) && m.pickable, m.pickable, `<span class="ob-name">${esc(m.name)}</span>
         <span class="ob-size">${m.installed ? "" : sizeText(m.gb)}</span>${m.recommended ? ' <span class="badge">Best for this computer</span>' : ""}
         <span class="ob-about">${esc(m.blurb)}</span>
         <span class="ob-meta">${why} · by ${esc(m.maker)}</span>`);
@@ -446,22 +480,21 @@ function chooseView(s) {
     // The best one for this computer, and the rest folded away (the ones that fit first), so the choice is easy.
     const best = models.find((m) => m.recommended && m.pickable) || models.find((m) => m.pickable);
     const others = [...models.filter((m) => m !== best && m.pickable), ...models.filter((m) => !m.pickable)];
-    const open = moreModels || (best && choice.model !== best.model);
+    const open = moreModels || (best && !sameModel(choice.model, best.model));
     ai = (best ? modelOption(best) : `<p class="error">None of the AI models fits on this computer
         (${s.machine.ram_gb} GB of memory, ${s.disk_free_gb} GB of free disk space). You can still download the library and
         search it yourself.</p>`)
       + (others.length ? `<details class="ob-more" id="ob-more"${open ? " open" : ""}><summary>${best ? "Other AI models" : "The AI models"}
           (${others.length})</summary>${others.map(modelOption).join("")}</details>` : "");
-    if (!s.ollama_installed && !s.engine?.downloadable) {
-      ai = `<p>Survival LLM uses the free Ollama app to run the AI on this computer. Install it while you have internet:
-        <a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com/download</a>. Setup carries on by
-        itself once Ollama is running.</p>` + ai;
-    } else if (engineGB) {
-      ai += `<p class="meta">Includes the AI engine that runs it on this computer (${sizeText(engineGB)}).</p>`;
-    }
+    if (!s.engine_installed) ai = `<p>${engineSetupText()}</p>` + ai;
   }
+  ai = `<label class="think engine-pick">Run models with
+      <select id="setup-engine" aria-label="Which app runs the AI">
+        <option value="ollama"${s.engine === "lmstudio" ? "" : " selected"}>Ollama</option>
+        <option value="lmstudio"${s.engine === "lmstudio" ? " selected" : ""}>LM Studio</option>
+      </select></label>` + ai;
 
-  const waitEngine = aiUnknown && s.ollama_starting;
+  const waitEngine = aiUnknown && s.engine_starting;
   const tooBig = downloadGB > 0 && diskGB > s.disk_free_gb;
   const ready = downloadGB > 0 && !tooBig && !waitEngine;  // either half alone, when the other can't be had
   const label = waitEngine ? "Getting ready…" : downloadGB ? `Download ${sizeText(downloadGB)}` : "Download";
@@ -492,11 +525,7 @@ function setupSteps(s) {
       done: !!s.library && (!s.library.pack || s.library.pack === st.pack), job: jobFor(`library:${st.pack}`) });
   }
   if (st.model) {
-    const engine = jobFor("engine");
-    if (engine || (!s.ollama_installed && s.engine?.downloadable)) {
-      steps.push({ kind: "engine", name: "AI engine", gb: s.engine?.gb || 0, done: s.ollama_installed, job: engine });
-    }
-    const entry = s.catalog.find((c) => bare(c.model) === bare(st.model));
+    const entry = s.catalog.find((c) => sameModel(c.model, st.model));
     steps.push({ kind: "model", name: `AI: ${esc(entry?.name || nameOf(st.model))}`, gb: entry?.gb || 0,
       done: hasModel(st.model), job: jobFor(`model:${st.model}`), cached: !!entry?.preview_cached });
   }
@@ -533,10 +562,9 @@ function stepLine(s, step, first, rate) {
     text = `<span class="error">${esc(st.error || "The download stopped.")}</span>
       <button class="ghost" type="button" id="ob-retry">Try again</button>`;
   } else if (step.kind === "model" && st.waiting === "engine-starting") {
-    text = "Starting the AI engine…";
+    text = `Starting ${esc(engineLabel())}…`;
   } else if (step.kind === "model" && st.waiting === "install-engine") {
-    text = `Install the free Ollama app to run it: <a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com/download</a>.
-      Setup carries on by itself once Ollama is running.`;
+    text = engineSetupText();
   } else {
     text = `<span class="meta">${first ? "Starting…" : rate > 0 && !step.cached ? `Next: ${gbText(step.left)}, ${timeText(step.left / rate)}` : "Next"}</span>`;
   }
@@ -578,7 +606,7 @@ function renderSetup() {
   // The setup screen is for someone with no AI yet, or while setup runs. Not while the engine is only starting for
   // someone who has a library (an existing user, whose models aren't known yet); and someone with an AI but no
   // library (a download never finished, or the library is on a drive that's unplugged) gets the app with a note.
-  const engineStarting = !s.ollama && s.ollama_installed;
+  const engineStarting = !s.engine_up && s.engine_installed;
   const show = !!s.setup || (!s.models.length && !(engineStarting && s.library));
   const firstRun = show && !s.models.length;  // nothing to chat with yet: no toolbar or question box
   const chatting = !!els.messages.querySelector(".msg");
@@ -621,7 +649,8 @@ function renderSetup() {
     };
   }
   if ($("ob-search")) $("ob-search").onclick = () => { showReader($("ob-search")); els.search.focus(); };
-  if ($("start-ollama")) $("start-ollama").onclick = () => api("/api/start-ollama", { method: "POST", body: "{}" }).then(loadStatus);
+  if ($("start-engine")) $("start-engine").onclick = () => api("/api/start-engine", { method: "POST", body: "{}" }).then(loadStatus);
+  if ($("setup-engine")) $("setup-engine").onchange = () => setEngine($("setup-engine").value);
   if ($("ob-where")) $("ob-where").onclick = () => moveLibrary();
   if (focusedId && $(focusedId)) $(focusedId).focus();
   else if (focusedRadio) els.setup.querySelector(`input[name="${focusedRadio[0]}"][value="${CSS.escape(focusedRadio[1])}"]`)?.focus();
@@ -751,7 +780,7 @@ $("close-library").onclick = () => libraryDialog.close();
 libraryDialog.onclick = (e) => { if (e.target === libraryDialog) libraryDialog.close(); };
 els.status.addEventListener("click", (e) => {
   if (e.target.id === "status-library") openLibrary();
-  if (e.target.id === "status-start") api("/api/start-ollama", { method: "POST", body: "{}" }).then(loadStatus).catch(() => {});
+  if (e.target.id === "status-start") api("/api/start-engine", { method: "POST", body: "{}" }).then(loadStatus).catch(() => {});
 });
 
 // ---------- chat ----------
@@ -841,7 +870,7 @@ async function ask(text) {
     const until = answered && !unfinished ? " before it answered" : stopped ? " before you stopped it" : answered ? "" : " so far";
     reasonHead.textContent = !final ? (thoughts ? `${who}'s reasoning so far` : "No reasoning yet.")
       : thoughts ? `${who}'s reasoning${until} · ${duration(thoughtMs)} of thinking`
-      : thinkSetting === false ? `${who} answered without reasoning first, because Reasoning is set to Off. Set it to Short or more before you ask, and it thinks first.`
+      : thinkSetting === false || thinkSetting === "off" ? `${who} answered without reasoning first, because Reasoning is set to Off. Set it to Short or more before you ask, and it thinks first.`
       : thinkSetting === null ? `${who} doesn't reason before it answers, so there's nothing to show.`
       : "No reasoning to show for this answer.";
     reasoning.querySelector(".reasoning-note").textContent = thoughts
@@ -1186,6 +1215,7 @@ $("close-reader").onclick = hideReader;
 els.reader.onkeydown = (e) => { if (e.key === "Escape") hideReader(); };
 $("new-chat").onclick = () => { newChat(); els.input.focus(); };
 $("model-btn").onclick = openModels;
+if (els.engine) els.engine.onchange = () => setEngine(els.engine.value);
 $("close-models").onclick = () => els.dialog.close();
 
 // ---------- the person's own files ----------

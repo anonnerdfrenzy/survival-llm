@@ -13,7 +13,6 @@
   bin/dev --rebuild   build Survival LLM Dev again before opening it
   bin/dev --test no-answer       force a case, to try it with a real model: every answer comes out blank, so the
   bin/dev --test think-limit=60  app's second try runs; or its reasoning stops after 60 tokens
-  bin/dev --own-engine  start its own copy of the AI engine (as on a Mac without Ollama), to see Quit stop it
   bin/dev stop        quit it
   bin/dev reset       delete its settings, memory and files
   bin/dev log         follow its log
@@ -140,7 +139,7 @@ def main():
         del args[at:at + 2]
         if not re.fullmatch(r"no-answer|think-limit=\d+", test):
             sys.exit("--test takes no-answer or think-limit=N, for example --test think-limit=60")
-    if set(args) - {"--fresh", "--new-user", "--keep", "--release", "--rebuild", "--own-engine", "stop", "reset", "log"}:
+    if set(args) - {"--fresh", "--new-user", "--keep", "--release", "--rebuild", "stop", "reset", "log"}:
         sys.exit(__doc__)
     if "log" in args:
         os.execvp("tail", ["tail", "-n", "40", "-f", LOGS[DEV_APP]])
@@ -166,8 +165,6 @@ def main():
         env["SURVIVAL_LLM_TEST"] = test
     if "--new-user" in args:
         env["SURVIVAL_LLM_NEW_USER"] = "1"
-    if "--own-engine" in args:  # no Ollama answers on this port, so the app starts the engine it carries
-        env.update(OLLAMA_HOST="127.0.0.1:11499", OLLAMA_NOPRUNE="1")  # NOPRUNE: a second engine mustn't prune models
     stop()
     if fresh and "--keep" not in args:
         shutil.rmtree(FRESH, ignore_errors=True)

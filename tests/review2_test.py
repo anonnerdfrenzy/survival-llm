@@ -1,5 +1,5 @@
 """Memory checks from the second code review: number corrections, partial forgets, negated rewrites, forget and
-remember phrasings. No Ollama.
+remember phrasings. No LM Studio.
 
 Usage: .venv/bin/python tests/review2_test.py"""
 import os

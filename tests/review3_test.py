@@ -1,5 +1,5 @@
 """Memory checks from the third code review: negative safety facts kept, what's left of a forgotten note kept,
-forget phrasings, and the memory step for follow-ups that name someone in the notes. No Ollama.
+forget phrasings, and the memory step for follow-ups that name someone in the notes. No LM Studio.
 
 Usage: .venv/bin/python tests/review3_test.py"""
 import os

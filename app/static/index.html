@@ -97,6 +97,11 @@
     <button id="close-models" class="ghost icon" type="button" aria-label="Close">✕</button>
   </div>
   <p class="meta" id="models-intro"></p>
+  <label class="think engine-pick">Run models with
+    <select id="engine" aria-label="Which app runs the AI">
+      <option value="ollama" selected>Ollama</option>
+      <option value="lmstudio">LM Studio</option>
+    </select></label>
   <div id="models-list"></div>
 </dialog>
 <dialog id="prompt-dialog" class="dialog wide" aria-labelledby="prompt-title">

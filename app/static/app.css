@@ -196,6 +196,7 @@ textarea:focus { border-color: var(--accent); }
 .composer-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
 .think { color: var(--muted); font-size: 14px; display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; }
+.engine-pick { margin: 0 0 12px; }
 .think select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
   border-radius: 8px; padding: 2px 6px; }
 .keep-going { margin-top: 8px; }

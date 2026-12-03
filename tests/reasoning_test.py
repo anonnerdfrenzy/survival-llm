@@ -1,6 +1,6 @@
 """The model's reasoning: core.chat_events passes it on as it streams, keeps it out of the answer, the saved chat and
 the memory step, and says whether the model was asked to reason; the terminal chat keeps it for /reasoning instead of
-printing it. No Ollama: a fake model (core._stream) and a fake library.
+printing it. No LM Studio: a fake model (core._stream) and a fake library.
 
 Usage: .venv/bin/python tests/reasoning_test.py"""
 import contextlib
@@ -8,6 +8,7 @@ import io
 import os
 import sys
 
+os.environ.setdefault("LMSTUDIO_HOST", "127.0.0.1:9")  # think_setting must not ask a live server
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import chat  # noqa: E402
 import core  # noqa: E402
@@ -104,17 +105,50 @@ check("the answer's tokens carry no reasoning", "".join(e["text"] for e in evs i
 saved = " ".join(m.get("content") or "" for m in messages if m["role"] == "assistant")
 check("the saved chat keeps no reasoning", "search the library" not in saved and "thinking" not in str(messages), saved)
 
-# What it was asked: no reasoning (False), reasoning (True or a level), or a model that can't (None)
-check("think: False by default for Nemotron", done["think"] is False, done["think"])
-check("think: True with Reasoning above Off", next(e for e in ask(reasoning="medium")[0] if e["type"] == "done")["think"] is True)
-for model, reasoning, want in [("qwen3.8:27b", "short", "low"), ("qwen3.8:27b", "long", "xhigh"), ("qwen3.8:27b", "none", "xhigh"),
-                               ("nemotron", "long", True), ("nemotron", "none", True), ("nemotron", "short", True)]:
+# What it was asked: no reasoning ("off"), a level, or a model that can't (None). False is only the forced answer-now round.
+check("think: off by default for Nemotron", done["think"] == "off", done["think"])
+check("think: medium with Reasoning above Off", next(e for e in ask(reasoning="medium")[0] if e["type"] == "done")["think"] == "medium")
+for model, reasoning, want in [("qwen3.8:27b", "short", "low"), ("qwen3.8:27b", "long", "high"), ("qwen3.8:27b", "none", "high"),
+                               ("nemotron", "long", "high"), ("nemotron", "none", "high"), ("nemotron", "short", "low")]:
     got = core.think_setting(model, {"thinking"}, reasoning)
     check(f"think_setting({model}, {reasoning}) == {want!r}", got == want, got)
-check("think: Qwen's brief think by default", next(e for e in ask(model="qwen3.8:27b")[0] if e["type"] == "done")["think"] == "low")
+check("think: off by default for Qwen too", next(e for e in ask(model="qwen3.8:27b")[0] if e["type"] == "done")["think"] == "off")
+check("chat effort: off and the forced answer are none",
+      core._effort("off") == "none" and core._effort(False) == "none", (core._effort("off"), core._effort(False)))
+check("chat effort: the on toggle is medium",
+      core._effort("on") == "medium" and core._effort(True) == "medium")
+check("chat effort: levels pass through, and no reasoning sends nothing",
+      [core._effort(v) for v in ("low", "medium", "high", "xhigh", None)] == ["low", "medium", "high", "xhigh", None])
+_real_allowed = core._allowed_reasoning
+try:
+    def listed(options):
+        core._allowed_reasoning = lambda model: set(options)
+    listed(["on"])
+    check("toggle only: Off stays off", core.think_setting("m", {"thinking"}, "off") == "off")
+    for level in ("short", "medium", "long", "none"):
+        got = core.think_setting("m", {"thinking"}, level)
+        check(f"toggle only: {level} asks for medium", got == "medium", got)
+    listed(["low", "medium", "high", "xhigh"])
+    check("levels without off: Off stays off, so the request can send none",
+          core.think_setting("m", {"thinking"}, "off") == "off")
+    check("levels: Short is low and Long is high",
+          core.think_setting("m", {"thinking"}, "short") == "low"
+          and core.think_setting("m", {"thinking"}, "long") == "high")
+    check("levels: No limit uses xhigh when the model lists it",
+          core.think_setting("m", {"thinking"}, "none") == "xhigh")
+    listed(["none", "minimal", "low", "medium", "high"])
+    check("minimal listed beside low: Short is still low", core.think_setting("m", {"thinking"}, "short") == "low")
+    listed(["minimal"])
+    check("minimal only: Short is low", core.think_setting("m", {"thinking"}, "short") == "low")
+    listed(["off", "on"])
+    check("old on/off list: Off stays off and Short is medium",
+          core.think_setting("m", {"thinking"}, "off") == "off"
+          and core.think_setting("m", {"thinking"}, "short") == "medium")
+finally:
+    core._allowed_reasoning = _real_allowed
 check("think: None for a model that can't reason",
       next(e for e in ask(caps={"tools"})[0] if e["type"] == "done")["think"] is None)
-check("each round asked with the same think setting", first_thinks == [False, False, False], first_thinks)
+check("each round asked with the same think setting", first_thinks == ["off", "off", "off"], first_thinks)
 
 # A chunk with both reasoning and answer text: both come through
 rounds[:] = [[{"message": {"thinking": "Short.", "content": "Boil it for one minute."}}]]

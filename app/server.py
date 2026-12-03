@@ -1,10 +1,11 @@
 """Survival LLM: a local web app for chatting with a local model that searches the offline library.
 
 Run: python app/server.py   (opens your browser; listens on 127.0.0.1 only; works with Wi-Fi off)
-Runs models with Ollama (https://ollama.com): the app's own copy (inside the Mac app, or downloaded on first use
-on Windows), or one the person installed. Everything else is the Python standard library.
+Runs models with Ollama (https://ollama.com) or LM Studio (https://lmstudio.ai). The choice is the "engine"
+setting (Ollama unless the person picks LM Studio). This app starts that server when its command is available,
+and does not stop it on quit.
+Everything else is the Python standard library.
 """
-import atexit
 import base64
 import bisect
 import ctypes
@@ -40,14 +41,16 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from core import HOST, capabilities, chat_events, installed_models, system_prompt, trim  # noqa: E402
+from core import (auth_headers, capabilities, chat_events, clear_engine_cache, context_length,  # noqa: E402
+                   engine_label, engine_name, host, installed_models, ollama_pull_progress, same_model,
+                   system_prompt, trim)
 from library import myfiles, search  # noqa: E402
 from memory import MAX_CHARS as MEMORY_MAX, Memory, parse as parse_notes, prompt_section, size as notes_size  # noqa: E402
 from library.search import DB_PATH, LIB, TOPICS, Library  # noqa: E402
 
 # Check web certificates the way the computer itself does, with the Mac's Keychain or the Windows certificate store.
 # The bundled Python only knows a fixed list, so behind a company's or an antivirus's own certificate the library,
-# engine and update downloads failed with CERTIFICATE_VERIFY_FAILED while models (Ollama) downloaded fine.
+# engine and update downloads failed with CERTIFICATE_VERIFY_FAILED while model downloads (through LM Studio) worked.
 try:
     import truststore
     truststore.inject_into_ssl()
@@ -59,30 +62,35 @@ TOKEN = secrets.token_urlsafe(16)
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png"}
 
-# Models the app offers. mac/win are Ollama names; min_ram is total memory in GB; gb is the download size.
+# Models the app offers. model is the LM Studio catalog id (or a Hugging Face link, which the download API also
+# accepts); min_ram is total memory in GB; gb is the download size shown before LM Studio reports the real one.
 # Picks and blurbs come from evals/retrieval_eval.py (22 blackout and first-aid questions answered with the library).
+# Catalog ids: lmstudio.ai/models (checked November 2026). Granite 4.2 8B has no catalog page; the download is the
+# LM Studio community GGUF of ibm-granite/granite-4.2-8b.
 CATALOG = [
     {"key": "nemotron-super", "name": "Nemotron 3.5 Super", "maker": "NVIDIA", "min_ram": 128,
-     "mac": "nemotron-3.5-super:120b-a12b-nvfp4", "win": "nemotron-3.5-super:120b-a12b", "gb": {"mac": 80, "win": 90},
+     "model": "nvidia/nemotron-3.5-super-vl",
+     "ollama": {"mac": "nemotron-3.5-super:120b-a12b-nvfp4", "win": "nemotron-3.5-super:120b-a12b"}, "gb": 70,
      "blurb": {"mac": "The smartest option: knows the most and is the least likely to make things up. Quick on Apple Silicon.",
                "win": "The smartest option: knows the most and is the least likely to make things up. Needs a powerful PC."}},
     {"key": "qwen-27b", "name": "Qwen3.8 27B", "maker": "Alibaba", "min_ram": 32,
-     "mac": "qwen3.8:27b-mlx", "win": "qwen3.8:27b", "gb": {"mac": 18, "win": 18},
+     "model": "qwen/qwen3.8-27b", "ollama": {"mac": "qwen3.8:27b-mlx", "win": "qwen3.8:27b"}, "gb": 16,
      "blurb": {"mac": "Careful and thorough: looks things up for every question. A great fit for 32-64 GB Macs.",
                "win": "Careful and thorough, but slow unless your PC has a graphics card with 24 GB of memory."}},
     {"key": "nemotron-lightning", "name": "Nemotron 3.5 Lightning", "maker": "NVIDIA", "min_ram": 32,
-     "mac": "nemotron-3.5-lightning:30b-a3b-nvfp4", "win": "nemotron-3.5-lightning:30b-a3b", "gb": {"mac": 19, "win": 25},
+     "model": "nvidia/nemotron-3.5-lightning",
+     "ollama": {"mac": "nemotron-3.5-lightning:30b-a3b-nvfp4", "win": "nemotron-3.5-lightning:30b-a3b"}, "gb": 20,
      "blurb": {"mac": "The fastest: answers in a few seconds and saves battery. Sometimes misses details.",
                "win": "The best choice for most PCs: accurate and careful. Expect up to a minute per answer "
                       "on a typical PC."}},
     {"key": "granite-8b", "name": "Granite 4.2 8B", "maker": "IBM", "min_ram": 12,
-     "mac": "granite4.2:8b", "win": "granite4.2:8b", "gb": {"mac": 6, "win": 6},
+     "model": "https://huggingface.co/lmstudio-community/granite-4.2-8b-GGUF", "ollama": "granite4.2:8b", "gb": 6,
      "blurb": {"mac": "For 16 GB computers. Always looks things up and shows its sources, but makes more mistakes "
                       "than the bigger models, so check the source.",
                "win": "For 16 GB computers. Always looks things up and shows its sources, but makes more mistakes "
                       "than the bigger models, so check the source."}},
     {"key": "gemma-e4b", "name": "Gemma 4 E4B", "maker": "Google", "min_ram": 12,
-     "mac": "gemma4:latest", "win": "gemma4:latest", "gb": {"mac": 10, "win": 10},
+     "model": "google/gemma-4-e4b", "ollama": "gemma4:latest", "gb": 6,
      "blurb": {"mac": "Small and very fast, for 16 GB computers. Often answers from memory instead of the library, "
                       "so check what it says.",
                "win": "Small and very fast, for 16 GB computers. Often answers from memory instead of the library, "
@@ -90,11 +98,10 @@ CATALOG = [
 ]
 # Order = what to recommend first, from the blind-judged tests in evals/ (README "How the models did").
 # Granite 4.2 3B was dropped: 5 of its 22 test answers could hurt someone, 2 of them fatally.
-# Nemotron Super needs 128 GB: macOS lets the GPU use about three quarters of memory, and the model is 80 GB.
-# Windows doesn't get it: its 90 GB build would run mostly on the processor, far too slowly.
+# Nemotron Super needs 128 GB: the LM Studio build is about 70 GB, and the graphics side can't use all of memory.
+# Windows doesn't get it: a 70 GB model would run mostly on the processor, far too slowly.
 PREFERENCE = {"mac": ["nemotron-super", "qwen-27b", "nemotron-lightning", "granite-8b", "gemma-e4b"],
               "win": ["nemotron-lightning", "qwen-27b", "granite-8b", "gemma-e4b"]}
-ALIASES = {"granite4.2": "granite-8b"}  # granite4.2:latest is the same 8B model
 NOT_CHAT = ("embed", "bge-", "nomic", "minilm")
 DISK_MARGIN_GB = 5  # keep this much free after a download
 
@@ -142,16 +149,6 @@ FIRST_PACKS = "2026-10-24"  # the library packs' version from before packs said 
 UPDATE_FAILED = os.path.join(APP_DIR, "update-failed.txt")  # left by the Windows updater when it had to roll back
 updates = {"data": None, "checked": 0.0, "error": None}
 
-# The app's own Ollama. The Mac app carries it (Resources/ollama, next to the app code). On Windows it is 1.6 GB
-# with its graphics-card libraries, so it is downloaded on first use instead; build.sh writes engine.json with its
-# address and checksum. An Ollama that is already running is used as is.
-if sys.platform == "darwin":
-    ENGINE = os.path.join(os.path.dirname(ROOT), "ollama", "ollama")
-elif os.name == "nt":
-    ENGINE = os.path.join(os.environ.get("LOCALAPPDATA") or APP_DIR, "Survival LLM", "ollama", "ollama.exe")
-else:
-    ENGINE = None
-ENGINE_INFO = os.path.join(ROOT, "engine.json")
 
 
 def _read_version():
@@ -185,13 +182,11 @@ def _dev_label(value):
 
 DEV = _dev_label(os.environ.get("SURVIVAL_LLM_DEV"))
 # bin/dev --new-user: the AI models already on this computer count as not downloaded, so a dev copy can go through the
-# first-run setup the way a new person does. "Downloading" one takes seconds (Ollama has its files) and brings it back.
+# first-run setup the way a new person does. "Downloading" one asks LM Studio for it again and brings it back.
 HIDDEN = {"on": bool(DEV and os.environ.get("SURVIVAL_LLM_NEW_USER")), "models": None}
 # The settings folder's own name for what the page keeps in the browser (the chosen model, Reasoning), so a dev copy's
 # fresh profile starts from nothing there too. The normal app keeps the plain names it has always used.
 PROFILE = hashlib.sha1(APP_DIR.encode()).hexdigest()[:8] if os.environ.get("SURVIVAL_LLM_APP_DIR") else ""
-engine_procs = []   # Ollama processes this app started, stopped when it quits
-
 conversations = {}
 caps_cache = {}
 local = threading.local()
@@ -210,7 +205,7 @@ setup_wake = threading.Event()  # Try now, Try again, or a change of plan: stop 
 RETRY_FIRST, RETRY_MOST = 5, 60  # seconds before setup tries a stopped download again: 5, 10, 20, 40, then every 60
 warming = {}        # model -> "loading" | "error"
 manifest = {"packs": None, "failed_at": 0.0, "error": None}
-ollama_started_at = [0.0]
+engine_started_at = [0.0]
 quit_hooks = []     # run when someone presses Quit (closes the app window)
 windows = []        # the app's window, for the folder picker
 quit_event = threading.Event()
@@ -370,24 +365,55 @@ def system_key():
     return "mac" if sys.platform == "darwin" else "win"
 
 
+def ollama_tag(entry):
+    """The Ollama library name for this catalog row on this computer, or None when it has none.
+
+    Mac and Windows builds of the same model are different tags (MLX or NVFP4 on a Mac)."""
+    tag = entry.get("ollama")
+    if isinstance(tag, dict):
+        return tag.get(system_key()) or None
+    return tag or None
+
+
+def catalog_ids(entry):
+    """Every id that names this catalog row: the LM Studio id and each Ollama tag."""
+    ids = [entry["model"]]
+    tag = entry.get("ollama")
+    if isinstance(tag, dict):
+        ids.extend(v for v in tag.values() if v)
+    elif tag:
+        ids.append(tag)
+    return ids
+
+
 def catalog_entry(model):
-    """The catalog entry for an Ollama model name (or one of the author's aliases), if any."""
-    model = model.removesuffix(":latest")
-    if model in ALIASES:
-        return next(c for c in CATALOG if c["key"] == ALIASES[model])
-    return next((c for c in CATALOG if model in (c["mac"].removesuffix(":latest"), c["win"].removesuffix(":latest"))), None)
+    """The catalog entry for a model id, if it is one this app offers (either engine's name for it)."""
+    return next((c for c in CATALOG if any(same_model(item, model) for item in catalog_ids(c))), None)
+
+
+def offered_id(entry):
+    """The id to download and run for this catalog row on the engine answering now."""
+    if engine_name() == "ollama":
+        return ollama_tag(entry)
+    return entry["model"]
 
 
 def machine_catalog(installed):
-    """Catalog entries for this computer, marked with what fits its memory and disk, and what is installed."""
+    """Catalog entries for this computer, marked with what fits its memory and disk, and what is installed.
+
+    Ollama mode offers a row only when that model has an Ollama library tag. One without a tag can still be
+    used if it is already pulled: it shows with the other installed models, not as a download."""
     ram, disk, sys_key = ram_gb(), disk_free_gb(), system_key()
     rows = []
     for key in PREFERENCE[sys_key]:
         c = next(c for c in CATALOG if c["key"] == key)
+        offered = offered_id(c)
+        if engine_name() == "ollama" and not offered:
+            continue
         local_names = [m for m in installed if catalog_entry(m) and catalog_entry(m)["key"] == key]
-        gb = c["gb"][sys_key]
+        gb = c["gb"]
         rows.append({"key": key, "name": c["name"], "maker": c["maker"], "blurb": c["blurb"][sys_key],
-                     "model": local_names[0] if local_names else c[sys_key], "gb": gb, "min_ram": c["min_ram"],
+                     "model": local_names[0] if local_names else offered, "gb": gb, "min_ram": c["min_ram"],
                      "fits": c["min_ram"] <= ram, "fits_disk": bool(local_names) or gb + DISK_MARGIN_GB <= disk,
                      "installed": bool(local_names), "recommended": False})
     best = next((r for r in rows if r["fits"] and r["fits_disk"]), None)
@@ -402,7 +428,7 @@ def friendly_name(model):
 
 
 def model_caps(model):
-    if not caps_cache.get(model):  # never cache an empty answer from a stopped Ollama
+    if not caps_cache.get(model):  # never cache an empty answer from a stopped LM Studio
         caps_cache[model] = capabilities(model)
     return caps_cache[model]
 
@@ -437,162 +463,115 @@ def library_packs():
     return manifest["packs"] or []
 
 
-# ---------- Ollama: find it, start it, explain its errors ----------
+# ---------- LM Studio: find its command, start its server, explain its errors ----------
 
-def ollama_locations():
-    """(app to open, command-line binary) for the app's own Ollama or an installed one, either may be None."""
-    if sys.platform == "darwin":
-        apps = ["/Applications/Ollama.app", os.path.expanduser("~/Applications/Ollama.app")]
-        bins = [ENGINE, "/opt/homebrew/bin/ollama", "/usr/local/bin/ollama", shutil.which("ollama")]
-    elif os.name == "nt":
-        base = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Ollama")
-        apps = [os.path.join(base, "ollama app.exe")]
-        bins = [ENGINE, os.path.join(base, "ollama.exe"), shutil.which("ollama")]
-    else:
-        apps, bins = [], [shutil.which("ollama")]
-    app = next((a for a in apps if a and os.path.exists(a)), None)
-    binary = next((b for b in bins if b and os.path.exists(b)), None)
-    return app, binary
+# Flathub's LM Studio (ai.lmstudio.lm-studio) does not put `lms` on PATH. The CLI is this program inside the sandbox.
+FLATPAK_APP_ID = "ai.lmstudio.lm-studio"
+FLATPAK_LMS = "/app/extra/lmstudio/resources/app/.webpack/lms"
 
 
-def ollama_starting():
-    return time.time() - ollama_started_at[0] < 60
+def _flatpak_roots():
+    """System and per-user Flatpak install roots. FLATPAK_USER_DIR overrides the per-user one."""
+    roots = ["/var/lib/flatpak"]
+    user = os.environ.get("FLATPAK_USER_DIR") or os.path.expanduser("~/.local/share/flatpak")
+    roots.append(user)
+    return roots
 
 
-def start_ollama():
-    """Start the app's own Ollama, or an installed one, in the background (at most every 30 seconds)."""
-    if time.time() - ollama_started_at[0] < 30:
+def lms_path():
+    """How to run LM Studio's `lms` command: an argument list, or None when LM Studio isn't installed.
+
+    A copy installed with Flatpak is found from its exported command, then run inside the sandbox."""
+    found = shutil.which("lms")
+    if found:
+        return [found]
+    if not shutil.which("flatpak"):
+        return None
+    if not any(os.path.isfile(os.path.join(root, "exports", "bin", FLATPAK_APP_ID)) for root in _flatpak_roots()):
+        return None
+    return ["flatpak", "run", f"--command={FLATPAK_LMS}", FLATPAK_APP_ID]
+
+
+def engine_starting():
+    return time.time() - engine_started_at[0] < 60
+
+
+def engine_cli():
+    """How to start the selected engine, or None when that program isn't installed.
+
+    Ollama is the `ollama` command. LM Studio is `lms`, including the Flatpak copy."""
+    if engine_name() == "ollama":
+        return [shutil.which("ollama")] if shutil.which("ollama") else None
+    return lms_path()
+
+
+def start_engine():
+    """Start the selected engine's server when its command is installed (at most every 30 seconds).
+
+    The server is the person's own, shared with anything else that uses it, so quitting Survival LLM does not
+    stop it."""
+    if time.time() - engine_started_at[0] < 30:
         return
-    app, binary = ollama_locations()
-    if not (app or binary):
+    argv = engine_cli()
+    if not argv or not argv[0]:
         return
-    ollama_started_at[0] = time.time()
-    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-    hidden = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW
+    engine_started_at[0] = time.time()
+    hidden = {"creationflags": 0x08000000} if os.name == "nt" else {"start_new_session": True}  # CREATE_NO_WINDOW
+    command = [*argv, "serve"] if engine_name() == "ollama" else [*argv, "server", "start"]
     try:
-        if binary == ENGINE:  # ours runs only while the app does
-            os.makedirs(APP_DIR, exist_ok=True)
-            with open(os.path.join(APP_DIR, "ollama.log"), "wb") as log:
-                engine_procs.append(subprocess.Popen([ENGINE, "serve"], stdout=log, stderr=log, **hidden))
-            if os.name != "nt":  # Cmd+Q ends the Mac app without its cleanup: stop the engine once the app is gone
-                watch = ('while kill -0 "$1" 2>/dev/null && kill -0 "$2" 2>/dev/null; do sleep 2; done; '
-                         'kill -0 "$1" 2>/dev/null || kill "$2" 2>/dev/null')  # from issue #7, by wigginthethird
-                subprocess.Popen(["/bin/sh", "-c", watch, "survival-llm-engine-watch", str(os.getpid()),
-                                  str(engine_procs[-1].pid)], **quiet, start_new_session=True)
-        elif sys.platform == "darwin" and app:
-            subprocess.Popen(["open", "-g", "-a", app], **quiet)
-        elif os.name == "nt" and app:
-            subprocess.Popen([app], **quiet, **hidden)
-        else:
-            subprocess.Popen([binary, "serve"], **quiet, **(hidden or {"start_new_session": True}))
+        subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **hidden)
     except OSError:
         pass
 
 
-def stop_engine():
-    """Stop the Ollama this app started, so it doesn't keep running (and holding memory) after the app quits."""
-    for proc in engine_procs:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-
-
-def engine_info():
-    """{"url", "bytes", "sha256", "version"} for downloading the app's own Ollama, when this build offers one."""
-    try:
-        with open(ENGINE_INFO) as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return None
-
-
-engine_versions = {"own": [], "running": (0.0, None)}  # cached: this app's engine, and the running one (checked at most every 60 s)
-
-
-def own_engine_version():
-    """The version of the AI engine this app carries (Mac) or downloaded (Windows), such as "0.40.11"; None if none."""
-    if not engine_versions["own"]:
-        version = None
-        if ENGINE and os.path.exists(ENGINE):
-            try:  # pointed at a closed port, it reports only its own version, not the running engine's
-                out = subprocess.run([ENGINE, "--version"], capture_output=True, text=True, timeout=10,
-                                     env={**os.environ, "OLLAMA_HOST": "127.0.0.1:9"},
-                                     **({"creationflags": 0x08000000} if os.name == "nt" else {}))
-                found = re.findall(r"version is (\d+(?:\.\d+)+)", out.stdout + out.stderr)
-                version = found[-1] if found else None
-            except (OSError, subprocess.SubprocessError):
-                pass
-        engine_versions["own"].append(version)
-    return engine_versions["own"][0]
-
-
-def running_engine():
-    """{"version", "ours"} for the AI engine answering now, or None. "ours": started by this app, not an Ollama app
-    the person runs themselves (which Survival LLM uses when it finds one already running)."""
-    at, version = engine_versions["running"]
-    if time.monotonic() - at > 60 or version is None:
-        try:
-            with urllib.request.urlopen(HOST + "/api/version", timeout=3) as resp:
-                version = json.load(resp).get("version")
-        except (OSError, ValueError):
-            version = None
-        engine_versions["running"] = (time.monotonic(), version)
-    return {"version": version, "ours": any(p.poll() is None for p in engine_procs)} if version else None
-
-
-def engine_too_old():
-    """What to do when a model needs a newer AI engine than the one running, in plain words (issue #13)."""
-    running, own = running_engine() or {}, own_engine_version()
-    if running.get("ours"):
-        if sys.platform == "darwin":
-            return ("This model needs a newer AI engine than the one built into this version of Survival LLM. Check for "
-                    "updates (at the bottom of the window); until then, pick another model under Model.")
-        return "This model needs a newer AI engine than the one Survival LLM installed. Pick another model under Model."
-    have = f" (version {running['version']})" if running.get("version") else ""
-    if own and running.get("version") and version_tuple(own) > version_tuple(running["version"]):
-        where = "in the menu bar" if sys.platform == "darwin" else "by the clock"
-        return (f"This model needs a newer AI engine than the Ollama app running on this computer{have}. Quit Ollama "
-                f"(its icon {where}) and open Survival LLM again: it then uses its own engine (version {own}), which "
-                "can download it. Or update Ollama at ollama.com/download.")
-    return (f"This model needs a newer AI engine than the Ollama running on this computer{have}. Update Ollama at "
-            "ollama.com/download, then try again.")
-
-
 def loaded_models():
-    """Models Ollama currently has in memory (ready to answer without loading)."""
+    """Chat models the selected engine currently has in memory (ready to answer without loading)."""
     try:
-        with urllib.request.urlopen(HOST + "/api/ps", timeout=3) as resp:
-            return [m["name"].removesuffix(":latest") for m in json.load(resp).get("models", [])]
+        if engine_name() == "ollama":
+            req = urllib.request.Request(host() + "/api/ps")
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                data = json.load(resp)
+            return [m.get("name") or m.get("model") for m in data.get("models") or []
+                    if m.get("name") or m.get("model")]
+        req = urllib.request.Request(host() + "/api/v1/models", headers=auth_headers())
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            data = json.load(resp)
     except (OSError, ValueError):
         return []
+    return [m["key"] for m in data.get("models") or []
+            if m.get("type") == "llm" and m.get("loaded_instances") and m.get("key")]
+
+
+def _error_detail(exc):
+    try:
+        body = json.loads(exc.read().decode("utf-8", "replace"))
+    except (ValueError, OSError, AttributeError):
+        return ""
+    detail = body.get("error", body.get("message", ""))
+    if isinstance(detail, dict):
+        detail = detail.get("message") or detail.get("error") or ""
+    return str(detail or "")
 
 
 def friendly_error(exc):
-    """Plain-language explanation of an Ollama or network failure."""
+    """Plain-language explanation of an engine or network failure."""
+    name = engine_label()
     if isinstance(exc, urllib.error.HTTPError):
-        try:
-            detail = json.loads(exc.read().decode("utf-8", "replace")).get("error", "")
-        except (ValueError, OSError):
-            detail = ""
+        detail = _error_detail(exc)
         low = detail.lower()
         if exc.code == 404 or "not found" in low:
-            return "This model isn't installed. Open Model at the top to download it or pick another."
-        if "newer version" in low or "requires" in low and "ollama" in low:
-            return engine_too_old()
-        if "memory" in low:
+            return "This model isn't downloaded. Open Model at the top to download it or pick another."
+        if "memory" in low or "insufficient" in low:
             return "There isn't enough free memory for this model. Close other apps, or pick a smaller model under Model."
-        return f"The AI engine reported a problem: {detail or exc.reason}."
+        return f"{name} reported a problem: {detail or exc.reason}."
     if getattr(exc, "errno", None) == errno.ENOSPC:
         return "The disk is full. Free up some space, then try again."
     reason = getattr(exc, "reason", exc)
     if isinstance(reason, ConnectionRefusedError) or "refused" in str(reason).lower():
-        start_ollama()
-        return "The AI engine (Ollama) isn't running. Starting it now; try again in a few seconds."
+        start_engine()
+        return f"{name} isn't running. Starting it if it's installed; try again in a few seconds."
     if "timed out" in str(reason).lower():
-        return "The AI engine took too long to answer. Try again, or pick a faster model under Model."
+        return f"{name} took too long to answer. Try again, or pick a faster model under Model."
     return f"Something went wrong: {exc}"
 
 
@@ -628,13 +607,13 @@ def download_error(exc):
     if isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.ENOSPC:
         return "The disk is full. Free up some space, then try again.", None
     if isinstance(exc, urllib.error.HTTPError):
-        if str(getattr(exc, "url", "") or "").startswith(HOST):
+        if str(getattr(exc, "url", "") or "").startswith(host()):
             return friendly_error(exc), "again"
         return f"The download site answered with an error (HTTP {exc.code}).", "again"
     reason = getattr(exc, "reason", exc)
-    if isinstance(reason, ConnectionRefusedError):  # the AI engine went away mid-download
-        start_ollama()
-        return "The AI engine stopped. Starting it again.", "network"
+    if isinstance(reason, ConnectionRefusedError):  # the engine went away mid-download
+        start_engine()
+        return f"{engine_label()} stopped. Starting it again.", "network"
     if isinstance(reason, ssl.SSLCertVerificationError):
         return ("Couldn't check the download site's security certificate (a company network or antivirus may be in "
                 "the way)."), None
@@ -659,9 +638,9 @@ def download_error(exc):
         return text, "again"
     if "check the internet" in low:
         return text, "network"
-    if text.startswith("Download failed:"):  # Ollama's own words for a model download that stopped
-        if "newer version" in low:
-            return engine_too_old(), None
+    if text.startswith("Download failed:"):  # the engine's own words for a model download that stopped
+        if "newer version" in low or "update lm studio" in low or "requires" in low and "ollama" in low:
+            return f"This model needs a newer {engine_label()}. Update {engine_label()}, then try again.", None
         if any(w in low for w in ("file does not exist", "not found", "unauthorized")):
             return text, None
         if any(w in low for w in ("connection", "timeout", "timed out", "eof", "reset", "dial tcp", "no such host",
@@ -713,21 +692,8 @@ def visible_models(models):
     return [m for m in models if m.removesuffix(":latest") not in HIDDEN["models"]]
 
 
-def pull_worker(key, model):
-    req = urllib.request.Request(HOST + "/api/pull", data=json.dumps({"model": model}).encode(),
-                                 headers={"Content-Type": "application/json"})
-    stop, layers = cancels.get(key), {}
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        for line in resp:
-            if stop is not None and stop.is_set():
-                raise Cancelled()  # closing the connection stops Ollama's download; it keeps what it has
-            event = json.loads(line)
-            if event.get("error"):
-                raise RuntimeError(f"Download failed: {event['error']}")
-            if event.get("total"):  # one event per file of the model: add them up, so the bar never jumps back
-                layers[event.get("digest", "")] = (event.get("completed", 0), event["total"])
-                _update(key, status="downloading", completed=sum(c for c, _ in layers.values()),
-                        total=sum(t for _, t in layers.values()))
+def _remember_download(model):
+    """A model just finished downloading, including under bin/dev --new-user where it had been hidden."""
     caps_cache.pop(model, None)
     if HIDDEN["models"] is not None:
         HIDDEN["models"].discard(model.removesuffix(":latest"))
@@ -738,6 +704,61 @@ def pull_worker(key, model):
             got = []
         with open(NEW_USER_GOT, "w") as f:
             json.dump(sorted(set(got) | {model.removesuffix(":latest")}), f)
+
+
+def pull_ollama(key, model):
+    """Ask Ollama to pull a model. Each file reports its own progress; closing the connection stops the pull."""
+    req = urllib.request.Request(host() + "/api/pull", data=json.dumps({"model": model}).encode(),
+                                 headers={"Content-Type": "application/json"})
+    stop, layers = cancels.get(key), {}
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        for line in resp:
+            if stop is not None and stop.is_set():
+                raise Cancelled()  # closing the connection stops Ollama's download; it keeps what it has
+            progress = ollama_pull_progress(layers, json.loads(line))
+            if progress:
+                _update(key, status="downloading", completed=progress[0], total=progress[1])
+
+
+def pull_lmstudio(key, model):
+    """Ask LM Studio to download a model and poll until it finishes. Stopping here stops the progress report;
+    LM Studio may finish the file in the background, and asking again then returns already downloaded."""
+    req = urllib.request.Request(host() + "/api/v1/models/download", data=json.dumps({"model": model}).encode(),
+                                 headers=auth_headers())
+    stop = cancels.get(key)
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        job = json.load(resp)
+    if job.get("status") == "already_downloaded":
+        _update(key, status="downloading", completed=1, total=1)
+    else:
+        job_id = job.get("job_id")
+        if not job_id:
+            raise RuntimeError("Download failed: LM Studio did not start a download.")
+        while True:
+            if stop is not None and stop.is_set():
+                raise Cancelled()
+            status_req = urllib.request.Request(host() + "/api/v1/models/download/status/" + job_id,
+                                                headers=auth_headers())
+            with urllib.request.urlopen(status_req, timeout=60) as resp:
+                status = json.load(resp)
+            state = status.get("status")
+            if state == "failed":
+                raise RuntimeError(f"Download failed: {status.get('error') or 'LM Studio could not download this model.'}")
+            total, done = status.get("total_size_bytes") or 0, status.get("downloaded_bytes") or 0
+            if total:
+                _update(key, status="downloading", completed=done, total=total)
+            if state == "completed":
+                break
+            time.sleep(0.5)
+
+
+def pull_worker(key, model):
+    """Download a model with whichever engine is selected, then remember that it is installed."""
+    if engine_name() == "ollama":
+        pull_ollama(key, model)
+    else:
+        pull_lmstudio(key, model)
+    _remember_download(model)
 
 
 def _download(key, url, path, size, done_before=0, total=None):
@@ -764,33 +785,6 @@ def _sha256(path):
         while chunk := f.read(1 << 24):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def engine_worker(key):
-    """Download and unpack the app's own Ollama (Windows), then start it."""
-    info = engine_info()
-    if not info or not ENGINE:
-        raise RuntimeError("This version of the app can't download the AI engine. Install Ollama from ollama.com.")
-    need = info["bytes"] * 2.5 / 1e9 + DISK_MARGIN_GB  # the zip plus its unpacked copy, briefly at the same time
-    if need > disk_free_gb():
-        raise RuntimeError(f"Not enough free disk space: installing the AI engine needs about {need:.0f} GB free, "
-                           f"and this computer has {disk_free_gb()} GB.")
-    folder = os.path.dirname(ENGINE)
-    zip_path, partial = folder + ".zip", folder + ".partial"
-    os.makedirs(os.path.dirname(folder), exist_ok=True)
-    _download(key, info["url"], zip_path, info["bytes"])
-    if _sha256(zip_path) != info["sha256"]:
-        os.remove(zip_path)
-        raise RuntimeError("The AI engine download was damaged in transit. Try again.")
-    _update(key, status="unpacking", completed=info["bytes"], total=info["bytes"])
-    shutil.rmtree(partial, ignore_errors=True)
-    with zipfile.ZipFile(zip_path) as z:
-        z.extractall(partial)
-    shutil.rmtree(folder, ignore_errors=True)
-    os.replace(partial, folder)
-    os.remove(zip_path)
-    ollama_started_at[0] = 0
-    start_ollama()
 
 
 class PackParts(io.RawIOBase):
@@ -924,17 +918,28 @@ def library_worker(key, pack_id):
 
 
 def warm_model(model):
-    """Load a model into memory ahead of the first question, so that question isn't slow."""
-    if warming.get(model) == "loading" or model.removesuffix(":latest") in loaded_models():
+    """Load a model into memory ahead of the first question, so that question isn't slow.
+
+    LM Studio has a load call. Ollama loads on the first chat, so the warm-up is a one-token chat with the
+    context length and keep-alive the real questions use."""
+    if warming.get(model) == "loading" or any(same_model(model, loaded) for loaded in loaded_models()):
         return
-    if DEV:  # restarted after every change, a dev copy would load the model each time (80 GB for Nemotron Super)
+    if DEV:  # restarted after every change, a dev copy would load the model each time (70 GB for Nemotron Super)
         return
 
     def run():
         warming[model] = "loading"
         try:
-            req = urllib.request.Request(HOST + "/api/generate", headers={"Content-Type": "application/json"},
-                                         data=json.dumps({"model": model, "keep_alive": "15m"}).encode())
+            if engine_name() == "ollama":
+                body = {"model": model, "messages": [{"role": "user", "content": "hi"}], "stream": False,
+                        "think": False, "keep_alive": "15m",
+                        "options": {"num_ctx": context_length(model), "num_predict": 1}}
+                req = urllib.request.Request(host() + "/api/chat", data=json.dumps(body).encode(),
+                                             headers={"Content-Type": "application/json"})
+            else:
+                req = urllib.request.Request(host() + "/api/v1/models/load", headers=auth_headers(),
+                                             data=json.dumps({"model": model,
+                                                              "context_length": context_length(model)}).encode())
             urllib.request.urlopen(req, timeout=600).read()
             warming.pop(model, None)
         except OSError:
@@ -1122,7 +1127,7 @@ def pick_folder(start):
 # ---------- first-run setup: the library, then the AI, in one go that finishes on its own ----------
 
 def setup_plan():
-    """The first-run choices, {"pack": library pack id or None, "model": Ollama name or None}, until all of it is
+    """The first-run choices, {"pack": library pack id or None, "model": LM Studio id or None}, until all of it is
     installed; None when there is no setup going on."""
     try:
         with open(SETUP) as f:
@@ -1161,15 +1166,12 @@ def setup_step(plan):
     if not model:
         return None
     models = visible_models(installed_models())
-    if models is None:  # the AI engine isn't answering
-        app, binary = ollama_locations()
-        if app or binary:
-            start_ollama()
+    if models is None:  # the selected engine isn't answering
+        if engine_cli():
+            start_engine()
             return "wait", "engine-starting"
-        if engine_info() and ENGINE:
-            return "engine", "engine", "AI engine (Ollama)", engine_worker, ()
         return "wait", "install-engine"
-    if model.removesuffix(":latest") not in {m.removesuffix(":latest") for m in models}:
+    if not any(same_model(model, m) for m in models):
         return "model", f"model:{model}", friendly_name(model), pull_worker, (model,)
     return None
 
@@ -1679,9 +1681,7 @@ class Handler(BaseHTTPRequestHandler):
             check_my_files()
         models = visible_models(installed_models())
         if models is None:
-            start_ollama()
-        app, binary = ollama_locations()
-        info = engine_info()
+            start_engine()
         lib = library()
         docs, sources = lib.stats() if lib else (0, 0)
         mine = lib.mine.stats()[0] if lib and lib.mine else 0
@@ -1694,10 +1694,11 @@ class Handler(BaseHTTPRequestHandler):
         with dl_lock:
             jobs = [dict(j) for j in downloads.values()]
         return {
-            "ollama": models is not None, "ollama_installed": bool(app or binary), "ollama_starting": ollama_starting(),
-            "engine": {"downloadable": bool(info and ENGINE and not (app or binary)),
-                       "gb": round(info["bytes"] / 1e9, 1) if info else None,
-                       "running": running_engine() if models is not None else None},
+            "engine": engine_name(),
+            "engine_label": engine_label(),
+            "engine_up": models is not None,
+            "engine_installed": bool(engine_cli()) or models is not None,
+            "engine_starting": engine_starting(),
             "models": [{"model": m, "name": friendly_name(m), "tested": bool(catalog_entry(m))} for m in chat_models],
             "default_model": best or (chat_models or [None])[0],
             "loaded": loaded_models() if models is not None else [],
@@ -1865,11 +1866,16 @@ class Handler(BaseHTTPRequestHandler):
             warm_model(model)
             return self._send(200, {"ok": True})
         if url.path == "/api/engine":
-            started = start_job("engine", "AI engine (Ollama)", engine_worker)
-            return self._send(200 if started else 409, {"ok": started})
-        if url.path == "/api/start-ollama":
-            ollama_started_at[0] = 0
-            start_ollama()
+            name = str(body.get("engine") or "")
+            if name not in ("lmstudio", "ollama"):
+                return self._send(400, {"error": "Choose LM Studio or Ollama."})
+            MEMORY.set_setting("engine", name)
+            clear_engine_cache()
+            caps_cache.clear()
+            return self._send(200, {"ok": True, "engine": name})
+        if url.path == "/api/start-engine":
+            engine_started_at[0] = 0
+            start_engine()
             return self._send(200, {"ok": True})
         if url.path == "/api/update/app":
             app = newer_app()
@@ -1989,7 +1995,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
         finally:
-            events.close()  # closes the request to Ollama, which stops generating
+            events.close()  # closes the request to LM Studio, which stops generating
             if not answered and conv["run"] == run:
                 del messages[keep:]  # forget the unanswered question so the next one starts clean
 
@@ -2104,7 +2110,7 @@ if __name__ == "__main__":
     if sys.stdout is None:  # Windows pythonw (no console): keep the log instead of losing it
         os.makedirs(APP_DIR, exist_ok=True)
         sys.stdout = sys.stderr = open(os.path.join(APP_DIR, "app.log"), "a", buffering=1)
-    os.chdir(os.path.expanduser("~"))  # nor can anything started from here, like the person's own Ollama, hold it
+    os.chdir(os.path.expanduser("~"))  # nor can anything started from here hold this folder open
     headless, use_browser = "--no-browser" in sys.argv, "--browser" in sys.argv
     existing = None if "--port" in sys.argv else running_instance()  # an explicit port means "start another"
     if existing:  # opened twice: just bring up the one already running
@@ -2112,10 +2118,9 @@ if __name__ == "__main__":
         if not headless and (use_browser or not open_window(existing)):
             webbrowser.open(existing)
         sys.exit(0)
-    atexit.register(stop_engine)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so a plain kill still stops the engine
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     if installed_models() is None:
-        start_ollama()
+        start_engine()
     port_arg = sys.argv[sys.argv.index("--port") + 1] if "--port" in sys.argv else "8765"
     httpd = server = make_server(int(port_arg))
     PORT = server.server_address[1]

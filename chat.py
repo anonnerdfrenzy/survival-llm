@@ -1,6 +1,6 @@
 """Terminal chat with a local model that can search the offline library.
 
-Usage: chat.py [--model NAME] [question ...]   (default: the first chat model Ollama has)
+Usage: chat.py [--model NAME] [question ...]   (default: the first chat model the selected engine has)
 With a question it answers once and exits; without one it opens a chat.
 In a chat: /sources lists what the last answer used, /open N opens one, /reasoning shows its reasoning, /new,
 /think off|short|medium|long|none sets how much it may reason before answering, /limit normal|long|none sets how long
@@ -12,7 +12,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from core import LENGTH_LIMITS, REASONING_LIMITS, capabilities, chat_events, installed_models, system_prompt, trim  # noqa: E402
+from core import (LENGTH_LIMITS, REASONING_LIMITS, capabilities, chat_events, engine_label,  # noqa: E402
+                   installed_models, system_prompt, trim)
 from library.search import DB_PATH, Library  # noqa: E402
 
 DIM, BOLD, RESET = "\033[2m", "\033[1m", "\033[0m"
@@ -100,7 +101,7 @@ def main():
     if not model:
         names = [m for m in installed_models() or [] if not any(x in m for x in ("embed", "bge-", "nomic", "minilm"))]
         if not names:
-            sys.exit("No AI model found. Start Ollama, download a model (ollama pull granite4.2:8b), or use --model.")
+            sys.exit(f"No AI model found. Start {engine_label()}'s server, download a model, or use --model.")
         model = names[0]
     library = None
     if os.path.exists(DB_PATH):
@@ -188,7 +189,7 @@ def main():
         except KeyboardInterrupt:
             print(f"\n{DIM}[stopped]{RESET}")
         except OSError as exc:
-            print(f"\n{DIM}[could not reach the local model: {exc}. Is Ollama running? Try: ollama serve]{RESET}")
+            print(f"\n{DIM}[could not reach the local model: {exc}. Is LM Studio's server running? Try: lms server start]{RESET}")
 
 
 if __name__ == "__main__":
