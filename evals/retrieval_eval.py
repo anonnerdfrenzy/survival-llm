@@ -18,7 +18,7 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from core import HOST, capabilities, chat_events, system_prompt  # noqa: E402
+from core import auth_headers, capabilities, chat_events, context_length, engine_name, host, system_prompt  # noqa: E402
 from library.search import Library  # noqa: E402
 from memory import Memory, prompt_section  # noqa: E402
 
@@ -101,10 +101,12 @@ def grade(item, answer, events):
 
 
 def warm_up(model):
-    body = {"model": model, "messages": [{"role": "user", "content": "Say OK."}], "stream": False,
-            "keep_alive": "15m", "options": {"num_ctx": 32768}}
-    req = urllib.request.Request(HOST + "/api/chat", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
+    """Load the model and time the load. LM Studio has a load call; Ollama loads on the first question."""
+    if engine_name() != "lmstudio":
+        return 0
+    body = {"model": model, "context_length": context_length(model)}
+    req = urllib.request.Request(host() + "/api/v1/models/load", data=json.dumps(body).encode(),
+                                 headers=auth_headers())
     start = time.time()
     urllib.request.urlopen(req, timeout=900).read()
     return time.time() - start
@@ -171,12 +173,13 @@ def run(model):
     with open(os.path.join(out_dir, "summary.jsonl"), "a") as f:
         f.write(json.dumps(summary) + "\n")
     print(json.dumps(summary), flush=True)
-    try:  # free the memory before the next model
-        urllib.request.urlopen(urllib.request.Request(
-            HOST + "/api/generate", data=json.dumps({"model": model, "keep_alive": 0}).encode(),
-            headers={"Content-Type": "application/json"}), timeout=60).read()
-    except OSError:
-        pass
+    if engine_name() == "lmstudio":  # free the memory before the next model
+        try:
+            urllib.request.urlopen(urllib.request.Request(
+                host() + "/api/v1/models/unload", data=json.dumps({"model": model}).encode(),
+                headers=auth_headers()), timeout=60).read()
+        except OSError:
+            pass
     return summary
 
 

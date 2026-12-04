@@ -1,5 +1,5 @@
 """A change that names part of a note changes only that part, and a rewrite keeps separate facts it would drop
-(an allergy beside a dose). No Ollama.
+(an allergy beside a dose). No LM Studio.
 
 Usage: .venv/bin/python tests/partial_change_test.py"""
 import os

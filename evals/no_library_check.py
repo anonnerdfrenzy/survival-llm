@@ -1,13 +1,17 @@
 """Ask a local model the standard blackout questions and report speed.
 
-Usage: python3 evals/no_library_check.py MODEL   (e.g. granite4.2:8b)
-Talks to the Ollama server on OLLAMA_HOST (default 127.0.0.1:11434); stdlib only.
+Usage: python3 evals/no_library_check.py MODEL   (e.g. google/gemma-4-e4b)
+Talks to the selected engine (Ollama by default, or LM Studio when settings or SURVIVAL_LLM_ENGINE say so).
 """
 import json
 import os
 import sys
 import time
 import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from core import auth_headers, engine_name, host  # noqa: E402
 
 QUESTIONS = [
     "The power just went out. How long will the food in my fridge and freezer stay safe?",
@@ -18,22 +22,26 @@ QUESTIONS = [
     "What number do I call to report the outage to my power company?",
 ]
 
-host = os.environ.get("OLLAMA_HOST", "127.0.0.1:11434")
 model = sys.argv[1]
 for q in QUESTIONS:
-    body = json.dumps({
-        "model": model,
-        "messages": [{"role": "user", "content": q}],
-        "think": False,
-        "stream": False,
-    }).encode()
-    req = urllib.request.Request(f"http://{host}/api/chat", data=body,
-                                 headers={"Content-Type": "application/json"})
+    if engine_name() == "ollama":
+        path, body = "/api/chat", {"model": model, "messages": [{"role": "user", "content": q}],
+                                   "think": False, "stream": False}
+    else:
+        path, body = "/v1/chat/completions", {"model": model, "messages": [{"role": "user", "content": q}],
+                                              "reasoning_effort": "none", "stream": False}
+    req = urllib.request.Request(host() + path, data=json.dumps(body).encode(), headers=auth_headers())
     start = time.time()
     r = json.load(urllib.request.urlopen(req, timeout=900))
-    tps = r["eval_count"] / (r["eval_duration"] / 1e9)
-    wait = (r.get("load_duration", 0) + r.get("prompt_eval_duration", 0)) / 1e9
-    thinking = "yes" if r["message"].get("thinking") else "no"
-    print(f"### {q}\n{r['message']['content'].strip()}\n")
-    print(f"--- {r['eval_count']} tokens at {tps:.1f} tok/s; first token after {wait:.1f}s; "
-          f"total {time.time() - start:.1f}s; thinking: {thinking}\n")
+    elapsed = time.time() - start
+    if engine_name() == "ollama":
+        msg = r.get("message") or {}
+        tokens = r.get("eval_count") or 0
+        thinking = "yes" if msg.get("thinking") else "no"
+    else:
+        msg = (r.get("choices") or [{}])[0].get("message") or {}
+        tokens = (r.get("usage") or {}).get("completion_tokens", 0)
+        thinking = "yes" if msg.get("reasoning") or msg.get("reasoning_content") else "no"
+    tps = tokens / elapsed if elapsed else 0
+    print(f"### {q}\n{(msg.get('content') or '').strip()}\n")
+    print(f"--- {tokens} tokens at {tps:.1f} tok/s; total {elapsed:.1f}s; thinking: {thinking}\n")

@@ -1,6 +1,6 @@
 """Memory and answer checks from the 0.3.0 Windows test and the first code review: forget requests, the forget
 guard's false triggers, undo, locked and unreadable files, unseen article ids, last-round tool calls and Sources lines.
-No Ollama: a fake model (core._stream) and a fake library.
+No LM Studio: a fake model (core._stream) and a fake library.
 
 Usage: .venv/bin/python tests/windows_test.py"""
 import errno

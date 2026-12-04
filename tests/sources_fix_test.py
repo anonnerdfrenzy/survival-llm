@@ -1,7 +1,7 @@
 """Checks for two small fixes from the 0.3.0 Windows test (done Oct 28 2026):
 a made-up title after a real collection's name ("WikEM: ACE inhibitor dose table") must not pass the Sources check,
 and a reply that only answers "remember this" or "forget that" gets no "Sources: none (from its own knowledge)" line.
-No Ollama: a fake model (core._stream) and a fake library.
+No LM Studio: a fake model (core._stream) and a fake library.
 
 Usage: .venv/bin/python tests/sources_fix_test.py"""
 import os

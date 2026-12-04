@@ -1,11 +1,12 @@
 """0.3.4: reasoning that runs too long stops at a limit and the model answers from what it has; a model asked to look
 something up that answers from memory is asked once more, told to search; an answer it never wrote gets a second try
-with the passages its searches found, even when it found none. No Ollama: a fake model (core._stream), a fake library.
+with the passages its searches found, even when it found none. No LM Studio: a fake model (core._stream), a fake library.
 
 Usage: .venv/bin/python tests/limits_test.py"""
 import os
 import sys
 
+os.environ.setdefault("LMSTUDIO_HOST", "127.0.0.1:9")  # think_setting must not ask a live server
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import core  # noqa: E402
 
@@ -93,7 +94,7 @@ check("no limit with No limit", not any(e["type"] == "think_limit" for e in evs)
       and calls[0]["predict"] == -1, calls[0])
 evs, _, done = ask("Where can I run a generator?", [thinking(9), [say("Outdoors.")]], reasoning="off")
 check("Off: no reasoning asked for, and a model that reasons anyway is held to the short limit",
-      calls[0]["think"] is False and any(e["type"] == "think_limit" for e in evs), calls[0])
+      calls[0]["think"] == "off" and any(e["type"] == "think_limit" for e in evs), calls[0])
 evs, _, done = ask("Where can I run a generator?", [thinking(3) + [say("Outdoors.")]], length="none")
 check("no length limit: no limit on the request either", calls[0]["predict"] == -1, calls[0])
 evs, _, done = ask("Where can I run a generator?", [thinking(3) + [call("search_library", {"query": "generator"})],

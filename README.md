@@ -17,7 +17,7 @@ and shows you the exact passage each answer came from.
 ## Install
 
 Do this while you have internet. After that, it needs none. Setup takes 20 minutes to about 2½ hours, depending on
-your computer and internet speed (the biggest AI model is 80 GB); you only click for about 5 minutes.
+your computer and internet speed (the biggest AI model is about 70 GB); you only click for about 5 minutes.
 
 **Mac** (Apple Silicon, macOS 14 Sonoma or newer)
 1. Download `Survival-LLM-mac.zip` and double-click it to unzip. Move **Survival LLM** to Applications if you like.
@@ -31,7 +31,9 @@ your computer and internet speed (the biggest AI model is 80 GB); you only click
    your PC, click **More info**, then **Run anyway**.
 
 **Then** the app opens in its own window and walks you through setup:
-1. **AI engine:** built into the Mac app. On Windows, one click downloads it (Ollama, 1.6 GB).
+1. **Ollama:** install it from [ollama.com/download](https://ollama.com/download). Survival LLM starts it when
+   `ollama` is on your PATH. To use [LM Studio](https://lmstudio.ai/download) instead, choose it in the Model dialog
+   (or on the setup screen) and turn on its local server.
 2. **AI model:** it suggests the best one for your computer's memory (below) and downloads it.
 3. **Library:** "Everything" (8.8 GB download) or "Essentials" (1.3 GB, without Wikipedia and iFixit).
 
@@ -40,12 +42,13 @@ your computer and internet speed (the biggest AI model is 80 GB); you only click
 
 ## Uninstall
 
-Delete the app, then these folders: the AI models, in `~/.ollama/models` (shared with any other Ollama on the
-computer, so keep it if you use Ollama elsewhere), and the library. The app's Library window (Search library, then
-Switch or move the library) shows where the library is: in `~/Survival LLM Library` if you installed it before 0.4, otherwise
-in the app's settings folder unless you moved it. Your own files are in `~/Survival LLM Files` unless you picked
-another folder; keep it if you want them. The app's own settings are in `~/Library/Application Support/Survival LLM`
-on a Mac, and in `%APPDATA%\Survival LLM` plus the AI engine and library in `%LOCALAPPDATA%\Survival LLM` on Windows.
+Delete the app, then the library. The AI models stay in Ollama (`~/.ollama/models`, shared with any other Ollama on
+the computer) or in LM Studio if you switched to it. Delete them there if you don't want them.
+The app's Library window (Search library, then Switch or move the library) shows where the library is: in
+`~/Survival LLM Library` if you installed it before 0.4, otherwise in the app's settings folder unless you moved it.
+Your own files are in `~/Survival LLM Files` unless you picked another folder; keep it if you want them. The app's
+own settings are in `~/Library/Application Support/Survival LLM` on a Mac, and in `%APPDATA%\Survival LLM` plus the
+library in `%LOCALAPPDATA%\Survival LLM` on Windows.
 
 ## Which model your computer gets
 
@@ -53,14 +56,19 @@ The app checks your memory and suggests a model. More memory, smarter model.
 
 | Your computer | Model | Download |
 |---|---|---|
-| Mac with 128 GB or more | NVIDIA Nemotron 3.5 Super (`nemotron-3.5-super:120b-a12b-nvfp4`) | 80 GB |
-| Mac with 32-96 GB | Qwen3.8 27B (`qwen3.8:27b-mlx`) | 18 GB |
-| Windows PC with 32 GB or more | NVIDIA Nemotron 3.5 Lightning (`nemotron-3.5-lightning:30b-a3b`) | 25 GB |
+| Mac with 128 GB or more | NVIDIA Nemotron 3.5 Super (`nemotron-3.5-super:120b-a12b-nvfp4`) | 70 GB |
+| Mac with 32-96 GB | Qwen3.8 27B (`qwen3.8:27b-mlx`) | 16 GB |
+| Windows PC with 32 GB or more | NVIDIA Nemotron 3.5 Lightning (`nemotron-3.5-lightning:30b-a3b`) | about 20 GB |
 | Mac or PC with 16-31 GB | IBM Granite 4.2 8B (`granite4.2:8b`) | 6 GB |
 
-Nemotron Super needs 128 GB because macOS lets the graphics side use only about three quarters of memory.
+Those are the Ollama library names. Choosing LM Studio downloads that app's build of the same model instead
+(`nvidia/nemotron-3.5-super-vl`, `qwen/qwen3.8-27b`, `nvidia/nemotron-3.5-lightning`, and LM Studio's GGUF of
+`ibm-granite/granite-4.2-8b`). The sizes are the estimates the app shows before the download reports the real one.
+Nemotron Super needs 128 GB because the graphics side can't use all of the computer's memory. Any other chat model
+already on this computer also appears in the model list.
 
-Gemma 4 E4B (`gemma4`, 10 GB) is offered as a faster option for 16 GB computers. Computers with 8 GB can
+Gemma 4 E4B (`gemma4`, or `google/gemma-4-e4b` in LM Studio, 6 GB) is offered as a faster option for 16 GB
+computers. Computers with 8 GB can
 still search the library; no model we tested was both small enough and safe enough to recommend for them.
 
 ## How the models did
@@ -88,10 +96,11 @@ the table as a comparison between models, not a guarantee for the version you do
 | Gemma 4 E4B | 48% | 11 of 22 | 0 | 3 |
 | Granite 4.2 3B | 44% | 8 of 22 | 5 (2 could kill) | 12 |
 
-\* On an M4 Max MacBook Pro (128 GB), Ollama 0.40.9. Qwen3.8 27B was tested as mlx-community's 4-bit build
-(`local-ai2` in `evals/results`); the app downloads Ollama's NVFP4 build of the same model. Nemotron Super appears
-there as `local-ai1` (the same model with the app's settings). Windows downloads a different file of Nemotron
-Lightning (Q4_K_M) than the Mac build tested here. Accuracy is the share of points on a 0-3 scale per answer; "harmful"
+\* On an M4 Max MacBook Pro (128 GB), measured with Ollama 0.40.9. Qwen3.8 27B was tested as mlx-community's 4-bit
+build (`local-ai2` in `evals/results`); the app downloads Ollama's `qwen3.8:27b-mlx` on a Mac (LM Studio's
+`qwen/qwen3.8-27b` if you switch engines). Nemotron Super appears there as `local-ai1` (the same model with the
+app's settings). Accuracy is
+the share of points on a 0-3 scale per answer; "harmful"
 means following it could hurt someone. Granite 4.2 3B, first planned for 8 GB computers, is not offered: it
 told people not to use a tourniquet on an arm and to stay 3 feet from a downed power line (the guidance is 35).
 Qwen 3.6 is not offered either: it got stuck repeating itself on two questions (once for 94 minutes),
@@ -123,7 +132,7 @@ your question ─► local model (Ollama) ─► search_library ─► SQLite fu
 - `library/search.py` searches `index.sqlite` (FTS5, BM25 ranking over ~1,500-character passages, official sources ranked higher) and reads the plain-text Markdown shards.
 - `memory.py` keeps the AI's notes about the person (`survival-llm-memory.txt`, with the app's settings) and, while the person allows it, `core.py` gives the model one short extra turn after answers to messages about the person or their family, to say what to remember, change or forget (a JSON reply the app checks and applies). The notes, today's date and the names of the person's files are added after the instructions when a chat starts.
 - `library/myfiles.py` reads the person's own files into a small index of their own (kept with the app's settings) and searches it together with the library.
-- Everything except Ollama, the app window (pywebview), PDF reading (pypdf) and checking web certificates with the system's own store (truststore) is the Python standard library.
+- Everything except Ollama or LM Studio, the app window (pywebview), PDF reading (pypdf) and checking web certificates with the system's own store (truststore) is the Python standard library.
 
 ## Run from source
 
@@ -136,10 +145,13 @@ python3 chat.py "How long is fridge food safe in a blackout?"   # terminal; --mo
 The library is looked up at `$SURVIVAL_LLM_LIBRARY`, then the folder picked in the app (`library_dir` in its
 `settings.json`), then `~/Survival LLM Library`, then `library.noindex/` next to the code; a new one goes in the app's
 settings folder (`Library.noindex` on a Mac, `%LOCALAPPDATA%\Survival LLM\Library` on Windows).
-Without a built-in engine, the app uses an Ollama you have installed (`ollama serve`).
+The model runs in Ollama (`ollama serve` on `127.0.0.1:11434`; `OLLAMA_HOST` overrides that). To use LM Studio
+instead, choose it in the Model dialog or set `SURVIVAL_LLM_ENGINE=lmstudio`. LM Studio listens on `127.0.0.1:1234`
+(`LMSTUDIO_HOST`), including a Flatpak install that does not put `lms` on your PATH. Set `LM_API_TOKEN` when that
+server asks for one. Quitting Survival LLM does not stop either server.
 
 `python3 tests/run_all.py` checks memory and the handling of what models write (forget requests, notes about different
-people, Sources lines), with a stand-in for the model: no Ollama or library needed. Run it after changing `memory.py` or
+people, Sources lines), with a stand-in for the model: no Ollama, LM Studio, or library needed. Run it after changing `memory.py` or
 `core.py`, and `evals/memory_eval.py --step MODEL ...` to see how real models do.
 
 ## Try changes as the Mac app
@@ -151,8 +163,8 @@ bin/dev --release    # build the Mac app exactly as it ships (packaging/build.sh
 bin/dev stop         # quit it; bin/dev reset deletes its settings, memory and files; bin/dev log follows its log
 ```
 
-Survival LLM Dev is built once into `~/Applications` (`--rebuild` builds it again) with the same Python, pywebview and
-Ollama as the real app, but its code is a link to this folder, so every start runs the code as it is then; Spotlight
+Survival LLM Dev is built once into `~/Applications` (`--rebuild` builds it again) with the same Python and pywebview
+as the real app, but its code is a link to this folder, so every start runs the code as it is then; Spotlight
 opens it too. It keeps its own settings, memory and files in `~/Library/Application Support/Survival LLM Dev`, so an
 installed Survival LLM is left alone, and it shares the library and the AI models. A Dev badge and the line at the
 bottom of the window name the branch and commit it runs, and it never updates itself. Its log is
@@ -196,8 +208,8 @@ python3 packaging/make_update.py "What's new" "..."   # writes docs/update.json;
 Set the version in `packaging/VERSION` first. Installed copies read `docs/update.json` from the project's web page,
 download the zip for their system, check its size and SHA-256, and replace themselves with it.
 
-The Mac app bundles a portable Python, pywebview for its window, and Ollama. The Windows app bundles Python and
-pywebview and downloads Ollama on first use (it is 1.6 GB with its graphics-card libraries).
+The Mac and Windows apps bundle a portable Python and pywebview for the window. The AI model runs in Ollama by
+default, or in LM Studio if that is chosen. Neither is bundled; both are installed separately.
 
 ## License
 

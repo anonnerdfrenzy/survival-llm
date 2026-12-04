@@ -1,5 +1,5 @@
 """Checks from the fourth code review, for severe outcomes: notes about different people kept apart, corrections
-saved, no similar note hit by mistake, and answer lines under a bare "Sources:" heading kept. No Ollama: a fake
+saved, no similar note hit by mistake, and answer lines under a bare "Sources:" heading kept. No LM Studio: a fake
 model (core._stream).
 
 Usage: .venv/bin/python tests/review4_test.py"""

@@ -2,18 +2,53 @@
 
 chat_events() runs one turn of a conversation: it streams the model's answer and runs its
 library tools, yielding plain dicts so each front end can show progress its own way.
-Talks only to the local Ollama server, so it works with Wi-Fi off.
+Talks to the local LM Studio or Ollama server, so it works with Wi-Fi off.
 """
 import json
 import os
 import re
-import urllib.error
+import time
 import urllib.request
 
-from library.search import STOPWORDS, TOPICS
+from library.search import STOPWORDS, TOPICS, app_dir
 from memory import _stems, asked_memory, forgets
 
-HOST = "http://" + os.environ.get("OLLAMA_HOST", "127.0.0.1:11434")
+ENGINES = ("lmstudio", "ollama")
+ENGINE_LABELS = {"lmstudio": "LM Studio", "ollama": "Ollama"}
+
+
+def engine_name():
+    """Which local server answers: SURVIVAL_LLM_ENGINE, else settings.json "engine", else Ollama.
+
+    The environment variable wins so a test or a one-off run can pick an engine without editing the
+    person's settings. A missing or unknown value stays Ollama."""
+    picked = os.environ.get("SURVIVAL_LLM_ENGINE", "").strip().lower()
+    if picked in ENGINES:
+        return picked
+    try:
+        with open(os.path.join(app_dir(), "settings.json"), encoding="utf-8") as f:
+            saved = json.load(f).get("engine")
+    except (OSError, ValueError, AttributeError):
+        saved = None
+    return saved if saved in ENGINES else "ollama"
+
+
+def engine_label():
+    """The name to show the person for the engine answering now."""
+    return ENGINE_LABELS[engine_name()]
+
+
+def host():
+    """The active engine's server. LMSTUDIO_HOST and OLLAMA_HOST may be "host:port" or a full URL."""
+    if engine_name() == "ollama":
+        raw = os.environ.get("OLLAMA_HOST", "127.0.0.1:11434")
+    else:
+        raw = os.environ.get("LMSTUDIO_HOST", "127.0.0.1:1234")
+    raw = raw.strip().rstrip("/")
+    return raw if "://" in raw else "http://" + raw
+
+
+CONTEXT_TOKENS = 32768  # loaded with the model; LM Studio does not take a context size on each chat request
 MAX_TOOL_ROUNDS = 6
 # Longest reply the model may write in one go, set by the person's "Length limit" (tokens; -1 = no limit). A model
 # stuck repeating itself would otherwise run, and drain the battery, until someone noticed (Qwen 3.6 once went an
@@ -67,59 +102,233 @@ TOOLS = [
             "required": ["id"]}}},
 ]
 
-# Qwen drafts an answer before it searches when its reasoning is fully off, so with Reasoning off it still gets a brief
-# think (held to the short limit); Qwen's highest effort goes with the long and unlimited settings.
-THINK_OFF = {"qwen": "low"}
-THINK_LONG = {"qwen": "xhigh"}
 SAMPLING = {
     "qwen": {"temperature": 0.7, "top_p": 0.8, "top_k": 20},
     "nemotron": {"temperature": 0.7, "top_p": 0.95},
     "granite": {"temperature": 0.3, "top_p": 0.9},
     "gemma": {"temperature": 0.7, "top_p": 0.95, "top_k": 64},
 }
-_shown = {}  # model -> Ollama's /api/show answer
+# Reasoning control -> the effort think_setting returns, most preferred first. The first is used when LM Studio
+# hasn't listed the model's options. _effort() turns these into the chat API's names. LM Studio 0.4 accepts
+# none, minimal, low, medium, high and xhigh, and rejects the older "off" and "on".
+_REASONING_ORDER = {
+    "off": ("off",),
+    "short": ("low", "medium", "high"),
+    "medium": ("medium", "low", "high"),
+    "long": ("high", "xhigh", "medium", "low"),
+    "none": ("high", "xhigh", "medium", "low"),
+}
+_listed = {"at": 0.0, "models": None, "failed": False, "engine": None}  # models: key -> one engine's model record
+_shown = {}  # (engine, model) -> Ollama's /api/show answer
 
 
-def _show(model):
-    if model not in _shown:
-        try:
-            _shown[model] = _post("/api/show", {"model": model})
-        except (OSError, ValueError):
-            return {}  # not cached: Ollama may just not be running yet
-    return _shown[model]
+def clear_engine_cache():
+    """Forget model lists and /api/show answers, so a switch to the other engine is seen at once."""
+    _listed.update(at=0.0, models=None, failed=False, engine=None)
+    _shown.clear()
 
 
-def family(model):
-    """Which SAMPLING/THINK settings fit a model: from its name, else from the family Ollama reports."""
-    known = next((f for f in SAMPLING if f in model.lower()), "")
-    if known:
-        return known
-    details = _show(model).get("details") or {}
-    names = " ".join([details.get("family") or ""] + (details.get("families") or [])).lower()
-    return next((f for f in SAMPLING if f in names), "")
+def auth_headers():
+    """Headers for the engine. Authorization is sent only when LM_API_TOKEN is set (LM Studio's own token)."""
+    headers = {"Content-Type": "application/json"}
+    token = os.environ.get("LM_API_TOKEN", "")
+    if token and engine_name() == "lmstudio":
+        headers["Authorization"] = "Bearer " + token
+    return headers
+
+
+def _open(path, body=None, timeout=900):
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(host() + path, data=data, headers=auth_headers(),
+                                 method="GET" if body is None else "POST")
+    return urllib.request.urlopen(req, timeout=timeout)
 
 
 def _post(path, body, stream=False):
-    req = urllib.request.Request(HOST + path, data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
-    resp = urllib.request.urlopen(req, timeout=900)
+    resp = _open(path, body)
     return resp if stream else json.load(resp)
 
 
+def _load_models():
+    """Downloaded models, keyed by id. None when that engine isn't answering (a recent try is reused).
+
+    LM Studio's list is GET /api/v1/models. Ollama's is GET /api/tags; capabilities are filled in later from
+    /api/show, because the tag list doesn't say whether a model can use tools or reason."""
+    now = time.monotonic()
+    name = engine_name()
+    if (now - _listed["at"] < 5 and _listed.get("engine") == name
+            and (_listed["models"] is not None or _listed["failed"])):
+        return _listed["models"]
+    try:
+        if name == "ollama":
+            data = json.load(_open("/api/tags", timeout=2))
+            models = {}
+            for item in data.get("models") or []:
+                key = item.get("name") or item.get("model")
+                if key:
+                    family_name = (item.get("details") or {}).get("family") or ""
+                    models[key] = {"key": key, "type": "llm", "architecture": family_name}
+        else:
+            data = json.load(_open("/api/v1/models", timeout=2))
+            models = {m["key"]: m for m in data.get("models") or [] if m.get("key")}
+    except (OSError, ValueError):
+        _listed.update(at=now, failed=True, engine=name)
+        return _listed["models"]
+    _listed.update(at=now, models=models, failed=False, engine=name)
+    return models
+
+
+def _show(model):
+    """Ollama's /api/show for this model, or {} when Ollama isn't answering. A failure isn't cached."""
+    key = (engine_name(), model)
+    if key in _shown:
+        return _shown[key]
+    try:
+        data = json.load(_open("/api/show", {"model": model}, timeout=5))
+    except (OSError, ValueError):
+        return {}
+    _shown[key] = data if isinstance(data, dict) else {}
+    return _shown[key]
+
+
+def reasoning_options(show):
+    """allowed_options for think_setting(), from Ollama's /api/show thinking.values.
+
+    true is the boolean On toggle (listed as "on", which the chat mapping turns into medium). false means the
+    model can be asked not to think. A capabilities entry of "thinking" with no values is the same toggle.
+    A list of only false means the model does not reason."""
+    values = (show.get("thinking") or {}).get("values") if isinstance(show, dict) else None
+    options = []
+    for value in values or []:
+        if value is True:
+            options.append("on")
+        elif value is False:
+            options.append("off")
+        elif isinstance(value, str) and value:
+            options.append("xhigh" if value == "max" else value)
+    if "thinking" in set((show or {}).get("capabilities") or []) and not options:
+        options = ["on"]
+    if not options or options == ["off"]:
+        return []
+    return options
+
+
+def record_from_show(name, show):
+    """The parts of a model record think_setting() and capabilities() read, from one /api/show answer."""
+    details = show.get("details") or {}
+    info = show.get("model_info") or {}
+    context = None
+    for key, value in info.items():
+        if key == "context_length" or str(key).endswith(".context_length"):
+            try:
+                context = int(value)
+            except (TypeError, ValueError):
+                context = None
+            break
+    record = {"key": name, "type": "llm", "architecture": details.get("family") or "", "capabilities": {}}
+    if context:
+        record["max_context_length"] = context
+    if "tools" in set(show.get("capabilities") or []):
+        record["capabilities"]["trained_for_tool_use"] = True
+    options = reasoning_options(show)
+    if options:
+        record["capabilities"]["reasoning"] = {"allowed_options": options}
+    return record
+
+
+def _find_model(models, model):
+    """The listed record for this id. A catalog id and the key an engine lists can differ by a leaf match."""
+    if model in models:
+        return models[model]
+    base = (model or "").split("@", 1)[0]
+    if base in models:
+        return models[base]
+    return next((info for key, info in models.items() if same_model(model, key)), {})
+
+
+def model_record(model):
+    """The engine's record for this id, or {} when it isn't downloaded or the server is down.
+
+    A catalog id and the key LM Studio lists can differ (a Hugging Face link versus granite-4.2-8b), so a leaf
+    match counts. Ollama's tag list has no capabilities, so those come from /api/show."""
+    models = _load_models() or {}
+    info = _find_model(models, model)
+    if not info or engine_name() != "ollama":
+        return info
+    show = _show(info.get("key") or model)
+    if not show:
+        return info
+    return {**info, **record_from_show(info.get("key") or model, show)}
+
+
+def family(model):
+    """Which SAMPLING settings fit a model: from its id, else from the architecture LM Studio reports."""
+    known = next((f for f in SAMPLING if f in (model or "").lower()), "")
+    if known:
+        return known
+    arch = (model_record(model).get("architecture") or "").lower()
+    return next((f for f in SAMPLING if f in arch), "")
+
+
 def capabilities(model):
-    return set(_show(model).get("capabilities") or [])
+    """"tools" when the model was trained for tool use, "thinking" when it lists reasoning options."""
+    info = (model_record(model).get("capabilities") or {})
+    caps = set()
+    if info.get("trained_for_tool_use"):
+        caps.add("tools")
+    if (info.get("reasoning") or {}).get("allowed_options"):
+        caps.add("thinking")
+    return caps
+
+
+def _allowed_reasoning(model):
+    options = ((model_record(model).get("capabilities") or {}).get("reasoning") or {}).get("allowed_options") or []
+    return set(options) if options else None
+
+
+def _lists(allowed, effort):
+    """Whether the model lists this effort, or an older name for the same thing.
+
+    A thinking toggle is still listed as "on"; the chat API turns that on with "medium". "minimal" is the
+    small step under "low"."""
+    if effort in allowed:
+        return True
+    return (effort == "medium" and "on" in allowed) or (effort == "low" and "minimal" in allowed)
 
 
 def think_setting(model, caps, reasoning="off"):
-    """Ollama's "think" for this model at this Reasoning setting: None for a model that can't reason, False for none."""
+    """How hard this Reasoning setting asks the model to think, or None when it doesn't reason.
+
+    "off" means don't reason. The chat request sends that as "none", and sends "medium" for a model whose
+    only listed option is the "on" toggle. With no model record (the server is down, or the tests name a
+    model that isn't installed), the preferred effort is used as-is. A forced answer after the reasoning
+    cap passes False, which also means don't reason."""
     if "thinking" not in caps:
         return None
-    fam = family(model)
-    if REASONING_LIMITS.get(reasoning, 0) == 0:
-        return THINK_OFF.get(fam, False)
-    if reasoning in ("long", "none"):
-        return THINK_LONG.get(fam, True)
-    return "low" if fam == "qwen" and reasoning == "short" else True
+    order = _REASONING_ORDER.get(reasoning, _REASONING_ORDER["off"])
+    allowed = _allowed_reasoning(model)
+    if not allowed:
+        return order[0]
+    if order[0] == "off":
+        return "off"  # even when the model also lists "low" or only lists "on"
+    # No limit uses xhigh when the model has it. With no list, the fallback above stays "high".
+    prefer = ("xhigh", *order) if reasoning == "none" else order
+    found = next((effort for effort in prefer if _lists(allowed, effort)), None)
+    if found:
+        return found
+    if "on" in allowed:
+        return "medium"
+    return None
+
+
+def context_length(model):
+    """Tokens to load the model with: 32,768, or less when the model can't hold that much."""
+    cap = model_record(model).get("max_context_length") or CONTEXT_TOKENS
+    try:
+        cap = int(cap)
+    except (TypeError, ValueError):
+        cap = CONTEXT_TOKENS
+    return min(CONTEXT_TOKENS, cap) if cap > 0 else CONTEXT_TOKENS
 
 
 def system_prompt(library, tools=True):
@@ -217,15 +426,251 @@ def run_tool(library, name, args):
     return f"Unknown tool {name}", None
 
 
-def _stream(model, messages, tools, think, options):
-    body = {"model": model, "messages": messages, "stream": True, "keep_alive": "15m", "options": options}
+def openai_messages(messages):
+    """The conversation as OpenAI chat messages. Tool-call ids are filled in on the stored calls when missing,
+    so the next request can point each tool result at the call it answers. The app's own shape (tool_name, dict
+    arguments) is what the rest of the program keeps."""
+    out, pending = [], []
+    for m in messages:
+        role = m.get("role")
+        if role in ("system", "user"):
+            out.append({"role": role, "content": m.get("content") or ""})
+            pending = []
+        elif role == "assistant":
+            msg = {"role": "assistant", "content": m.get("content") or ""}
+            calls, pending = [], []
+            for i, call in enumerate(m.get("tool_calls") or []):
+                fn = call.get("function") or {}
+                if not call.get("id"):
+                    call["id"] = f"call_{len(out)}_{i}"
+                args = fn.get("arguments")
+                if not isinstance(args, str):
+                    args = json.dumps(args if isinstance(args, dict) else {})
+                calls.append({"id": call["id"], "type": "function",
+                              "function": {"name": fn.get("name") or "", "arguments": args}})
+                pending.append(call["id"])
+            if calls:
+                msg["tool_calls"] = calls
+            out.append(msg)
+        elif role == "tool":
+            cid = m.get("tool_call_id") or (pending.pop(0) if pending else "call_0")
+            out.append({"role": "tool", "tool_call_id": cid, "content": m.get("content") or ""})
+    return out
+
+
+def _effort(think):
+    """reasoning_effort for a think_setting() value. False is the forced "answer now" round.
+
+    LM Studio 0.4's chat API accepts none, minimal, low, medium, high and xhigh. It rejects "off" and "on":
+    "none" turns reasoning off, and "medium" turns on a model that only has a thinking toggle."""
+    if think is None:
+        return None
+    if think is False or think == "off":
+        return "none"
+    if think is True or think == "on":
+        return "medium"
+    return str(think)
+
+
+def chat_chunks(lines):
+    """Turn a /v1/chat/completions SSE body into the chunks chat_events already understands.
+
+    Content and reasoning are yielded as they arrive. Tool-call deltas are joined and yielded once, on the
+    final chunk, because a partial call would be run. finish_reason "length" becomes done_reason "length"."""
+    calls, usage, finish = {}, {}, None
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith(":") or line.startswith("event:"):
+            continue
+        if line.startswith("data:"):
+            line = line[5:].strip()
+        if not line:
+            continue
+        if line == "[DONE]":
+            break
+        try:
+            chunk = json.loads(line)
+        except ValueError:
+            continue
+        if chunk.get("usage"):
+            usage = chunk["usage"]
+        choices = chunk.get("choices") or []
+        if not choices:
+            continue
+        choice = choices[0]
+        if choice.get("finish_reason"):
+            finish = choice["finish_reason"]
+        delta = choice.get("delta") or {}
+        msg = {}
+        reasoning = delta.get("reasoning") or delta.get("reasoning_content") or ""
+        if reasoning:
+            msg["thinking"] = reasoning
+        if delta.get("content"):
+            msg["content"] = delta["content"]
+        for tc in delta.get("tool_calls") or []:
+            slot = calls.setdefault(tc.get("index") or 0, {"id": "", "name": "", "arguments": ""})
+            if tc.get("id"):
+                slot["id"] = tc["id"]
+            fn = tc.get("function") or {}
+            if fn.get("name"):
+                slot["name"] += fn["name"]
+            if fn.get("arguments"):
+                slot["arguments"] += fn["arguments"]
+        if msg:
+            yield {"message": msg}
+    tool_calls = [{"id": calls[i]["id"] or f"call_{i}",
+                   "function": {"name": calls[i]["name"], "arguments": calls[i]["arguments"]}}
+                  for i in sorted(calls)]
+    done = {"done": True, "eval_count": usage.get("completion_tokens", 0),
+            "done_reason": "length" if finish == "length" else "stop", "eval_duration": 0}
+    if tool_calls:
+        done["message"] = {"tool_calls": tool_calls}
+    yield done
+
+
+def ollama_think(think, allowed=None):
+    """Ollama's native think value for a think_setting() result.
+
+    Off and the forced answer-now round are false. A level the model lists is sent by name. A model whose only
+    control is the boolean toggle (listed as "on") is asked with true. With no list, a level is sent as named."""
+    if think is None:
+        return None
+    if think is False or think == "off":
+        return False
+    if think is True or think == "on":
+        return True
+    allowed = set(allowed or [])
+    if not allowed:
+        return think
+    if think in allowed:
+        return think
+    if think == "xhigh" and "max" in allowed:
+        return "max"
+    named = allowed & {"low", "minimal", "medium", "high", "xhigh", "max"}
+    if "on" in allowed and not named:
+        return True
+    return think
+
+
+def ollama_messages(messages):
+    """The conversation as Ollama chat messages. Tool arguments are objects, which is how Ollama sends them back."""
+    out = []
+    for m in messages:
+        role = m.get("role")
+        if role in ("system", "user"):
+            out.append({"role": role, "content": m.get("content") or ""})
+        elif role == "assistant":
+            msg = {"role": "assistant", "content": m.get("content") or ""}
+            calls = []
+            for call in m.get("tool_calls") or []:
+                fn = call.get("function") or {}
+                args = fn.get("arguments")
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args or "{}")
+                    except ValueError:
+                        args = {}
+                if not isinstance(args, dict):
+                    args = {}
+                calls.append({"function": {"name": fn.get("name") or "", "arguments": args}})
+            if calls:
+                msg["tool_calls"] = calls
+            out.append(msg)
+        elif role == "tool":
+            out.append({"role": "tool", "tool_name": m.get("tool_name") or "", "content": m.get("content") or ""})
+    return out
+
+
+def ollama_chat_chunk(event):
+    """One /api/chat NDJSON object as the chunk chat_events already reads.
+
+    Thinking, answer text and a finished tool call can share a line. Arguments are stored as a JSON string so the
+    rest of the app, which also reads LM Studio's tool calls, sees one shape."""
+    incoming = event.get("message") or {}
+    msg = {}
+    if incoming.get("thinking"):
+        msg["thinking"] = incoming["thinking"]
+    if incoming.get("content"):
+        msg["content"] = incoming["content"]
+    calls = []
+    for call in incoming.get("tool_calls") or []:
+        fn = call.get("function") or {}
+        args = fn.get("arguments")
+        if not isinstance(args, str):
+            args = json.dumps(args if isinstance(args, dict) else {})
+        calls.append({"function": {"name": fn.get("name") or "", "arguments": args}})
+    if calls:
+        msg["tool_calls"] = calls
+    chunk = {"message": msg}
+    if event.get("done"):
+        reason = event.get("done_reason") or "stop"
+        chunk.update(done=True, eval_count=event.get("eval_count") or 0,
+                     eval_duration=event.get("eval_duration") or 0,
+                     done_reason="length" if reason == "length" else reason)
+    return chunk
+
+
+def ollama_pull_progress(layers, event):
+    """Fold one /api/pull line into per-file totals. Returns (completed, total), or None when the line has no sizes.
+
+    Each file reports its own completed/total, so they are added up and the bar doesn't jump back when the next
+    file starts. An error line raises RuntimeError."""
+    if event.get("error"):
+        raise RuntimeError(f"Download failed: {event['error']}")
+    if not event.get("total"):
+        return None
+    layers[event.get("digest", "")] = (event.get("completed") or 0, event["total"])
+    return sum(done for done, _ in layers.values()), sum(total for _, total in layers.values())
+
+
+def _stream_lmstudio(model, messages, tools, think, options):
+    """Stream one LM Studio completion. options still uses num_predict (tokens of answer plus reasoning, or -1 for
+    no limit); that becomes max_tokens."""
+    body = {"model": model, "messages": openai_messages(messages), "stream": True}
     if tools:
         body["tools"] = tools
-    if think is not None:
-        body["think"] = think
+    effort = _effort(think)
+    if effort:
+        body["reasoning_effort"] = effort
+    limit = (options or {}).get("num_predict", -1)
+    if isinstance(limit, int) and limit > 0:
+        body["max_tokens"] = limit
+    for key in ("temperature", "top_p", "top_k"):
+        if key in (options or {}):
+            body[key] = options[key]
+    started = time.perf_counter()
+    with _post("/v1/chat/completions", body, stream=True) as resp:
+        lines = (line.decode("utf-8", "replace") for line in resp)
+        for chunk in chat_chunks(lines):
+            if chunk.get("done"):
+                chunk["eval_duration"] = (time.perf_counter() - started) * 1e9
+            yield chunk
+
+
+def _stream_ollama(model, messages, tools, think, options):
+    """Stream one Ollama /api/chat completion. num_ctx is set here because Ollama's OpenAI endpoint cannot."""
+    opts = dict(options or {})
+    opts["num_ctx"] = context_length(model)
+    body = {"model": model, "messages": ollama_messages(messages), "stream": True, "keep_alive": "15m",
+            "options": opts}
+    if tools:
+        body["tools"] = tools
+    think_value = ollama_think(think, _allowed_reasoning(model))
+    if think_value is not None:
+        body["think"] = think_value
     with _post("/api/chat", body, stream=True) as resp:
         for line in resp:
-            yield json.loads(line)
+            if not line.strip():
+                continue
+            yield ollama_chat_chunk(json.loads(line))
+
+
+def _stream(model, messages, tools, think, options):
+    """Stream one completion as the chunks chat_events expects, from whichever engine is selected."""
+    if engine_name() == "ollama":
+        yield from _stream_ollama(model, messages, tools, think, options)
+    else:
+        yield from _stream_lmstudio(model, messages, tools, think, options)
 
 
 def attach_excerpts(library, messages):
@@ -279,7 +724,7 @@ RESCUE_NOTE = ("(Note from the app, not the person: you can't look anything else
 # Asked while answering, models put the question first and rarely saved anything; asked for tool calls after the
 # answer, Nemotron Super said "nothing to save" about "I have type 1 diabetes"; given the whole chat, Lightning lost
 # such facts among the library results. A short request with just what the person said, answered in JSON, worked
-# best for every model, and Ollama still has the chat cached for the next question.
+# best for every model, and the server still has the chat cached for the next question.
 MEMORY_CHECK = """You keep short notes about the person using Survival LLM, an offline assistant app, so it knows them in later chats. Your notes now:
 {notes}
 
@@ -323,7 +768,7 @@ def chat_events(model, library, messages, reasoning="off", caps=None, length="no
     test = _test_case()
     if test.startswith("think-limit="):
         think_cap = int(test.split("=", 1)[1])
-    # The length limit is for the answer: reasoning comes on top of it, since Ollama counts both.
+    # The length limit is for the answer: reasoning comes on top of it, since max_tokens counts both.
     options = {"num_ctx": 32768, "num_predict": -1 if limit < 0 or think_cap < 0 else limit + think_cap,
                **SAMPLING.get(family(model), {"temperature": 0.7})}
     sources, seen, tokens, seconds, cut_off, looked, unopened, named = {}, {}, 0, 0.0, False, False, [], None
@@ -358,7 +803,7 @@ def chat_events(model, library, messages, reasoning="off", caps=None, length="no
                 yield {"type": "tick"}  # nothing to show: lets the server notice a closed page
             if msg.get("content"):
                 content.append(msg["content"])
-                # Some models write a tool call out as text before Ollama turns it into tool_calls; keep that
+                # Some models write a tool call out as text before the server turns it into tool_calls; keep that
                 # markup off the screen, and hold back text that may still turn out to be the start of it.
                 text = "".join(content).lstrip()
                 if tools and text.startswith(TOOL_MARKUP):  # also on the last round, where it can't be run
@@ -372,7 +817,7 @@ def chat_events(model, library, messages, reasoning="off", caps=None, length="no
             if chunk.get("done"):
                 final = chunk
         if hasattr(stream, "close"):
-            stream.close()  # stops Ollama generating when the loop above ended early
+            stream.close()  # stops the model generating when the loop above ended early
         sent, nudge = nudge, None
         if sent:
             messages.pop()  # keep the app's notes out of the saved conversation
@@ -567,7 +1012,7 @@ def memory_check(model, messages, memory, think, options):
     prompt = re.sub(r"\{(notes|earlier|said)\}", lambda m: fill[m.group(1)], MEMORY_CHECK)  # one pass: notes may hold braces
     yield {"type": "memory_check"}
     reply = []
-    # The same num_ctx as the answer: a different one would make Ollama load the model again.
+    # The same options shape as the answer: a different context length would make LM Studio load the model again.
     for chunk in _stream(model, [{"role": "user", "content": prompt}], None, think,
                          {**options, "num_predict": 600, "temperature": 0.3}):
         reply.append(chunk.get("message", {}).get("content") or "")
@@ -824,9 +1269,42 @@ def trim(messages, budget=60000):
             m["content"] = f"{title}\n[old result removed]" if title else "[old result removed]"  # keeps what it read
 
 
+def same_model(wanted, installed):
+    """Whether two ids name one model. A catalog id, a Hugging Face link and the key LM Studio lists can differ
+    by a publisher prefix or a -GGUF/-MLX suffix."""
+    def norm(text):
+        text = (text or "").removesuffix(":latest").split("@", 1)[0].rstrip("/")
+        name = text.split("/")[-1]
+        for suffix in ("-GGUF", "-gguf", "-MLX", "-mlx"):
+            if name.endswith(suffix):
+                name = name[: -len(suffix)]
+        return text, name
+
+    wanted, wanted_leaf = norm(wanted)
+    installed, installed_leaf = norm(installed)
+    if not (wanted and installed):
+        return False
+    if wanted == installed or wanted_leaf == installed_leaf:
+        return True
+    # LM Studio's listed key often adds the publisher and a size: nvidia/nemotron-3.5-lightning is listed as
+    # nvidia-nemotron-3.5-lightning-30b-a3b.
+    def piece(short, long):
+        short, long = short.lower().replace("_", "-"), long.lower().replace("_", "-")
+        return long.startswith(short + "-") or long.endswith("-" + short) or f"-{short}-" in long
+
+    return piece(wanted_leaf, installed_leaf) or piece(installed_leaf, wanted_leaf)
+
+
+_NOT_CHAT = ("embed", "bge-", "nomic", "minilm")  # embedding and rerank models, not ones that answer
+
+
 def installed_models():
-    try:
-        with urllib.request.urlopen(HOST + "/api/tags", timeout=5) as resp:
-            return [m["name"] for m in json.load(resp).get("models", [])]
-    except OSError:
-        return None  # Ollama is not running
+    """Ids of downloaded chat models, or None when the selected engine isn't answering.
+
+    Embeddings and rerankers are left out. LM Studio marks those with a type other than llm; Ollama's tag list
+    does not, so their names are skipped the same way (embed, bge, nomic, minilm)."""
+    models = _load_models()
+    if models is None:
+        return None
+    return [key for key, info in models.items()
+            if info.get("type") == "llm" and not any(skip in key for skip in _NOT_CHAT)]

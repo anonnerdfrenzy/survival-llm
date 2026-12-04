@@ -1,5 +1,5 @@
 """The memory file and the AI's plans: odd JSON, duplicates, placeholders, questions, today-only facts, a merge with
-the person's edits, Windows encodings, a full memory and the off switch. No Ollama.
+the person's edits, Windows encodings, a full memory and the off switch. No LM Studio.
 
 Usage: .venv/bin/python tests/storage_test.py"""
 import os

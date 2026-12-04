@@ -1,7 +1,7 @@
 """Checks for the first-run setup (app/server.py): what it downloads next, how it explains a stopped download, that it
 tries again on its own and carries on after a restart, that changing the choices stops the download, and that a
 library pack really installs from its parts (from files on disk, so no internet).
-No Ollama: the model list and the downloads are stand-ins, except the library install at the end.
+No LM Studio: the model list and the downloads are stand-ins, except the library install at the end.
 
 Usage: .venv/bin/python tests/setup_test.py"""
 import errno
@@ -19,7 +19,7 @@ import zipfile
 
 TMP = tempfile.mkdtemp(prefix="setup-test-")
 os.environ.update(SURVIVAL_LLM_APP_DIR=os.path.join(TMP, "settings"), SURVIVAL_LLM_FILES=os.path.join(TMP, "files"),
-                  SURVIVAL_LLM_LIBRARY=os.path.join(TMP, "library"), OLLAMA_HOST="127.0.0.1:9")
+                  SURVIVAL_LLM_LIBRARY=os.path.join(TMP, "library"), LMSTUDIO_HOST="127.0.0.1:9")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "app"))
 import server  # noqa: E402
@@ -54,7 +54,7 @@ cases = [
     (RuntimeError("Part 2 of 5 was damaged in transit. Try again to re-download it."), "again"),
     (RuntimeError("That library pack isn't available. Check the internet connection."), "network"),
     (RuntimeError("Not enough free disk space: installing this pack needs about 27 GB free, and this computer has 9 GB."), None),
-    (RuntimeError("Download failed: dial tcp: lookup registry.ollama.ai: no such host"), "network"),
+    (RuntimeError("Download failed: dial tcp: lookup huggingface.co: no such host"), "network"),
     (RuntimeError("Download failed: pull model manifest: file does not exist"), None),
     (RuntimeError("Download failed: something unexpected"), "again"),
     (__import__("socket").gaierror(8, "nodename nor servname provided"), "network"),
@@ -74,27 +74,19 @@ check("a FAT32 stick: says so, with the file", "FAT32" in text and "/Volumes/STI
 text, _ = server.download_error(PermissionError(13, "Permission denied", "/Volumes/USB/x"))
 check("an unplugged or locked drive: says where, not 'internet'", "internet" not in text and "/Volumes/USB/x" in text, text)
 
-# ---------- issue #13: a model that needs a newer AI engine than the Ollama app that is running ----------
-too_old = RuntimeError("Download failed: pull model manifest: 412: The model you are attempting to pull requires a newer "
-                       "version of Ollama. Please download the latest version at: https://ollama.com/download")
-server.own_engine_version = lambda: "0.40.11"
-server.running_engine = lambda: {"version": "0.40.9", "ours": False}
+# ---------- a model that needs a newer LM Studio than the one that is running ----------
+too_old = RuntimeError("Download failed: This model requires a newer version of LM Studio. Update LM Studio and try again.")
 text, retry = server.download_error(too_old)
-check("#13: their older Ollama app: says quit it to use the app's own engine", "Quit Ollama" in text and "0.40.9" in text
-      and "0.40.11" in text and retry is None, text)
-server.running_engine = lambda: {"version": "0.41.0", "ours": False}
-text, _ = server.download_error(too_old)
-check("#13: their Ollama is newer than the app's: says update Ollama", "Update Ollama" in text and "Quit" not in text, text)
-server.running_engine = lambda: {"version": "0.40.11", "ours": True}
-text, _ = server.download_error(too_old)
-check("#13: the app's own engine is too old: says so, not 'update Ollama'", "built into" in text or "installed" in text, text)
+check("a model that needs a newer LM Studio: says update it, and doesn't retry",
+      "Update LM Studio" in text and retry is None, text)
 
 # ---------- what setup does next ----------
 have = {"pack": None, "models": None, "engine": True}
 server.installed_pack = lambda: {"id": have["pack"], "version": "x"} if have["pack"] else None
 server.installed_models = lambda: None if have["models"] is None else list(have["models"])
-server.ollama_locations = lambda: ("/Applications/Ollama.app", None) if have["engine"] else (None, None)
-server.start_ollama = lambda: None
+real_lms_path = server.lms_path
+server.lms_path = lambda: "/usr/local/bin/lms" if have["engine"] else None
+server.start_engine = lambda: None
 server.library_packs = lambda: [{"id": "lite", "label": "Essentials: medical (1.3 GB)", "gb": 1.3, "parts": []},
                                 {"id": "full", "label": "Everything: more (8.8 GB)", "gb": 8.8, "parts": []}]
 plan = {"pack": "lite", "model": "granite4.2:8b"}
@@ -103,9 +95,7 @@ have["pack"] = "lite"
 check("then waits for the AI engine to start", server.setup_step(plan) == ("wait", "engine-starting"), server.setup_step(plan))
 have["engine"] = False
 server.engine_info = lambda: None
-check("no engine and none to download: asks for Ollama", server.setup_step(plan) == ("wait", "install-engine"))
-server.engine_info, server.ENGINE = (lambda: {"bytes": 1, "url": "x", "sha256": "x"}), "/tmp/ollama.exe"
-check("no engine, one to download (Windows): downloads it", server.setup_step(plan)[:2] == ("engine", "engine"))
+check("no engine: asks to install LM Studio", server.setup_step(plan) == ("wait", "install-engine"))
 have.update(engine=True, models=["gemma4:latest"])
 check("then the model", server.setup_step(plan)[:2] == ("model", "model:granite4.2:8b"))
 have["models"].append("granite4.2:8b")
@@ -113,6 +103,20 @@ check("then nothing", server.setup_step(plan) is None)
 check("another pack chosen than the one installed: installs it", server.setup_step({"pack": "full"})[:2]
       == ("library", "library:full"))
 check("only an AI chosen", server.setup_step({"pack": None, "model": "gemma4"}) is None)
+
+# A Flatpak install has no `lms` on PATH. The exported command is enough to count it as installed.
+export_bin = os.path.join(TMP, "flatpak", "exports", "bin")
+os.makedirs(export_bin)
+open(os.path.join(export_bin, server.FLATPAK_APP_ID), "w").close()
+real_which, real_roots = server.shutil.which, server._flatpak_roots
+server.lms_path = real_lms_path
+server.shutil.which = lambda name: None if name == "lms" else "/usr/bin/flatpak" if name == "flatpak" else real_which(name)
+server._flatpak_roots = lambda: [os.path.join(TMP, "flatpak")]
+check("Flatpak LM Studio is the lms command inside the sandbox",
+      server.lms_path() == ["flatpak", "run", f"--command={server.FLATPAK_LMS}", server.FLATPAK_APP_ID],
+      server.lms_path())
+server.shutil.which, server._flatpak_roots = real_which, real_roots
+server.lms_path = lambda: "/usr/local/bin/lms" if have["engine"] else None
 
 # ---------- a whole setup: a dropped connection, tried again on its own, then done ----------
 server.RETRY_FIRST, server.RETRY_MOST = 0.05, 0.2

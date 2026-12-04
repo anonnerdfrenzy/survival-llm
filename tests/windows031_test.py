@@ -1,6 +1,6 @@
 """Checks from the 0.3.1 Windows test: the memory step must not save the person's question as a note, and a Sources
 line made of tool calls (written instead of looking anything up) must not reach the answer.
-No Ollama: a fake model (core._stream) and a fake library.
+No LM Studio: a fake model (core._stream) and a fake library.
 
 Usage: .venv/bin/python tests/windows031_test.py"""
 import os
