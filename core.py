@@ -50,7 +50,8 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {
             "query": {"type": "string", "description": "Keywords, e.g. 'generator carbon monoxide garage'"},
             "topic": {"type": "string", "enum": ["any", *TOPICS],
-                      "description": "Optional: only search one kind of source"}},
+                      "description": "Optional: only search one kind of material: " + ", ".join(TOPICS)
+                                     + ". Not a source name."}},
             "required": ["query"]}}},
     {"type": "function", "function": {
         "name": "read_article",
@@ -194,10 +195,14 @@ def run_tool(library, name, args):
     """Run one tool call. Returns (text for the model, event for the screen or None)."""
     if name == "search_library":
         query, topic = str(args.get("query", "")), args.get("topic") or "any"
+        if topic not in TOPICS:  # a source name ("Ready.gov") or a made-up topic would match nothing at all
+            topic = "any"
         hits = library.search(query, topic=topic)
         event = {"type": "search", "query": query, "topic": topic,
                  "results": [{k: h[k] for k in ("id", "title", "source", "official")} for h in hits]}
         if not hits:
+            if topic != "any":  # say the filter may be why, so the model doesn't only keep rewording
+                return f'No results in topic "{topic}". Try topic "any", or different or fewer keywords.', event
             return "No results. Try different or fewer keywords.", event
         return "\n\n".join(f"[id {h['id']}] {h['title']} ({h['source']})\n{h['snippet']}" for h in hits), event
     if name in ("read_article", "show_article"):
