@@ -208,8 +208,8 @@ python3 packaging/make_update.py "What's new" "..."   # writes docs/update.json;
 Set the version in `packaging/VERSION` first. Installed copies read `docs/update.json` from the project's web page,
 download the zip for their system, check its size and SHA-256, and replace themselves with it.
 
-The Mac and Windows apps bundle a portable Python and pywebview for the window. The AI model runs in LM Studio,
-which is installed separately.
+The Mac and Windows apps bundle a portable Python and pywebview for the window. The AI model runs in Ollama by
+default, or in LM Studio if that is chosen. Neither is bundled; both are installed separately.
 
 ## License
 

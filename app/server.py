@@ -1995,7 +1995,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 pass
         finally:
-            events.close()  # closes the request to LM Studio, which stops generating
+            events.close()  # closes the request to the engine, which stops generating
             if not answered and conv["run"] == run:
                 del messages[keep:]  # forget the unanswered question so the next one starts clean
 

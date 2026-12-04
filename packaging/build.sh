@@ -1,8 +1,8 @@
 #!/bin/bash
 # Build the downloadable apps (run on a Mac with Xcode's command-line tools): a Mac app for Apple Silicon and a
 # Windows folder. Each bundles a portable Python (python-build-standalone), pywebview for the app window, and the
-# app code. The AI model runs in LM Studio, which the person installs; the model and the library are downloaded
-# from inside the app.
+# app code. The AI model runs in Ollama by default, or in LM Studio if that is chosen. Neither is bundled.
+# The model and the library are downloaded from inside the app.
 # Output: dist/Survival-LLM-mac.zip and dist/Survival-LLM-windows.zip
 #   build.sh mac   only the Mac app (dist/mac and its zip), as bin/dev --release runs it
 #   build.sh dev   only "Survival LLM Dev" in ~/Applications: the Mac app running the code in this folder (bin/dev)
