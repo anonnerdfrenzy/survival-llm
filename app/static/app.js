@@ -932,7 +932,8 @@ async function ask(text) {
       else if (ev.type === "read") note(lookupLabel(ev), ev.id, "The answer used this part");
       else if (ev.type === "show") {
         note(lookupLabel(ev), ev.id, "The answer pointed here");
-        if (!narrow()) openArticle(ev.id, "The answer pointed here");
+        // Not over an article the person opened from their own search: they are reading it, and Back would be lost.
+        if (!narrow() && !(keptResults && !els.reader.hidden)) openArticle(ev.id, "The answer pointed here");
       } else if (ev.type === "token") {
         answer += ev.text;
         if (!queued) { queued = true; requestAnimationFrame(render); }
@@ -1115,9 +1116,34 @@ function hideReader() {
   if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
 }
 
-async function openArticle(id, how = "This matched the search", opener = null) {
+// The person's result list while they read an article from it: its elements (so their click handlers stay), where it
+// was scrolled to, and which result was opened, for Back.
+let keptResults = null;
+function keepResults(fromQuery, id) {
+  keptResults = fromQuery === null ? null
+    : { nodes: [...els.readerBody.childNodes], scroll: els.readerBody.scrollTop, query: fromQuery, id };
+  const back = $("reader-back");
+  back.hidden = !keptResults;
+  if (keptResults) back.setAttribute("aria-label", `Back to results for “${fromQuery}”`);
+  readerTools();
+}
+function backToResults() {
+  if (!keptResults) return;
+  const { nodes, scroll, id } = keptResults;
+  ++readerRequest;  // an article still loading must not replace the list
+  readerNote();
+  els.readerBody.replaceChildren(...nodes);
+  els.readerBody.scrollTop = scroll;
+  keepResults(null);
+  els.readerBody.querySelector(`.result[data-id="${id}"]`)?.focus({ preventScroll: true });
+}
+
+// fromQuery: the search whose result list this was opened from (it gets Back), or null (a chat source: no Back).
+async function openArticle(id, how = "This matched the search", opener = null, fromQuery = null) {
   const request = ++readerRequest;
   showReader(opener);
+  if (fromQuery === null || !keptResults) keepResults(fromQuery, id);  // from a result list: keep the list once
+  readerNote();
   els.readerBody.innerHTML = `<p class="meta">Opening…</p>`;
   let doc;
   try {
@@ -1149,6 +1175,8 @@ async function openArticle(id, how = "This matched the search", opener = null) {
 async function searchLibrary(q) {
   const request = ++readerRequest;
   showReader(els.search);
+  keepResults(null);
+  readerNote();
   els.readerBody.innerHTML = `<p class="meta">Searching…</p>`;
   let results = [];
   try { results = (await (await api(`/api/search?q=${encodeURIComponent(q)}`)).json()).results; } catch { /* below */ }
@@ -1158,7 +1186,8 @@ async function searchLibrary(q) {
         <span class="r-title">${esc(r.title)}</span><span class="r-src">${esc(r.source)}${r.official ? ' <span class="official" title="Published by a government or health agency. They do not endorse this app.">Official</span>' : ""}</span>
         <span class="r-snip">${esc(r.snippet)}</span></button>`).join("")
     : `<p class="meta">Nothing found for “${esc(q)}”. Try fewer or different words.</p>`;
-  for (const el of els.readerBody.querySelectorAll(".result")) el.onclick = () => openArticle(+el.dataset.id, "This matched your search", el);
+  els.readerBody.scrollTop = 0;
+  for (const el of els.readerBody.querySelectorAll(".result")) el.onclick = () => openArticle(+el.dataset.id, "This matched your search", el, q);
 }
 
 // ---------- wiring ----------
@@ -1197,6 +1226,7 @@ lengthNote();
 els.searchForm.onsubmit = (e) => { e.preventDefault(); if (els.search.value.trim()) searchLibrary(els.search.value.trim()); };
 els.libraryBtn.onclick = () => { showReader(els.libraryBtn); els.search.focus(); };
 $("close-reader").onclick = hideReader;
+$("reader-back").onclick = backToResults;
 els.reader.onkeydown = (e) => { if (e.key === "Escape") hideReader(); };
 $("new-chat").onclick = () => { newChat(); els.input.focus(); };
 $("model-btn").onclick = openModels;
