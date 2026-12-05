@@ -656,14 +656,19 @@ function renderSetup() {
 }
 
 async function startSetup(e) {
-  e.currentTarget.disabled = true;
+  const btn = e.currentTarget, focused = document.activeElement === btn;  // read now: a disabled button can't keep focus
+  btn.disabled = true;
   const body = { pack: needs.library ? choice.pack : null, model: needs.ai ? choice.model : null };
   try {
     const resp = await api("/api/setup", { method: "POST", body: JSON.stringify(body) });
     if (!resp.ok) announce((await resp.json().catch(() => ({}))).error || "Couldn't start the download.");
     else announce("Downloading. This page shows how far along it is.");
   } catch { /* the status poll shows any problem */ }
-  loadStatus();
+  await loadStatus();
+  // The progress screen replaced the Download button: focus its one button. If the download didn't start, the same
+  // Download button is still on the page, so it works again and takes focus back.
+  if (btn.isConnected) btn.disabled = false;
+  if (focused && focusLost(btn)) ($("ob-change") || $("ob-start"))?.focus();
 }
 
 async function changeSetup() {
@@ -713,7 +718,7 @@ function renderLibrary() {
       html += `${job?.status === "error" ? `<p class="error">${esc(job.error)}</p>` : ""}
         <p class="meta">${sizeText(p.gb)} download, ${timeText((p.gb * 1e9) / TYPICAL_SPEED)} on typical home internet. Needs
           ${p.disk_gb} GB free while it installs; this computer has ${s.disk_free_gb} GB.${lib ? " Your current library keeps working until the new one is ready, then the new one replaces it." : ""}</p>
-        <button class="${lib ? "ghost" : "primary"}" type="button" data-pack="${esc(p.id)}"${fits && !otherBusy ? "" : " disabled"}>
+        <button class="${lib ? "ghost" : "primary"}" type="button" id="lib-pack-${esc(p.id)}" data-pack="${esc(p.id)}"${fits && !otherBusy ? "" : " disabled"}>
           ${isArmed(`switch:${p.id}`) ? "Click again to download it" : `${lib ? "Switch to" : "Download"} ${esc(p.name)} (${sizeText(p.gb)})`}</button>`;
     }
   }
@@ -724,7 +729,7 @@ function renderLibrary() {
   }
   if (html === librarySig) return;  // rebuilding an unchanged window would knock keyboard focus off its buttons
   librarySig = html;
-  const focusedId = document.activeElement?.id;
+  const focused = focusedIn($("library-body"));
   $("library-body").innerHTML = html;
   if ($("lib-show")) $("lib-show").onclick = () => api("/api/library/open", { method: "POST", body: "{}" }).catch(() => {});
   if ($("lib-move")) $("lib-move").onclick = () => moveLibrary();
@@ -735,7 +740,7 @@ function renderLibrary() {
       else arm(key, () => { librarySig = ""; renderLibrary(); });
     };
   }
-  if (focusedId && $(focusedId)) $(focusedId).focus();
+  refocus(focused, $("close-library"));  // a button that a download or a move replaced: the nearest one that remains
 }
 
 function renderReaderLibrary() {
@@ -1268,13 +1273,22 @@ function renderFiles() {
   const sig = JSON.stringify(f.items);
   if (sig === filesSig) return;  // rebuilding the list would undo a half-confirmed Remove
   filesSig = sig;
+  // Focus on a Remove button: after the rebuild it stays with the same file, or moves to the nearest file when that
+  // one was removed, or to Choose files when the list is empty.
+  const focused = document.activeElement?.closest?.("#files-list button");
+  const at = focused ? [...$("files-list").querySelectorAll("button")].indexOf(focused) : -1;
   $("files-list").innerHTML = f.items.length ? f.items.map((it) => `<li>
       <div class="f-main"><div class="f-title">${esc(it.title || it.name)}</div>
         <div class="meta">${it.title && it.title !== it.name ? `${esc(it.name)} · ` : ""}${it.status === "ready" ? "Ready: the AI searches it" : "The AI can't search this one"}</div>
         ${it.error ? `<div class="error">${esc(it.error)}</div>` : ""}</div>
       <button class="ghost" type="button" data-name="${esc(it.name)}">Remove</button></li>`).join("")
     : `<li class="empty meta">No files yet.</li>`;
-  for (const b of $("files-list").querySelectorAll("button[data-name]")) b.onclick = () => removeFile(b.dataset.name, b);
+  const removes = [...$("files-list").querySelectorAll("button[data-name]")];
+  for (const b of removes) b.onclick = () => removeFile(b.dataset.name, b);
+  if (focused) {
+    (removes.find((b) => b.dataset.name === focused.dataset.name) || removes[Math.min(at, removes.length - 1)]
+      || $("choose-files")).focus();
+  }
 }
 
 async function sendFile(file, how = "") {  // how: "" (ask if the name is taken), "&keep=1" or "&replace=<name>"
@@ -1314,6 +1328,7 @@ async function addFiles(list, notes = []) {
 async function answerAsk(how) {
   const ask = fileAsks.shift();
   renderFiles();
+  if (!fileAsks.length) $("choose-files").focus();  // the question and its buttons are gone
   if (ask && how) await sendFile(ask.file, how === "replace" ? `&replace=${encodeURIComponent(ask.name)}` : "&keep=1");
   refreshFiles(true);
 }
