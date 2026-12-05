@@ -35,7 +35,7 @@ def check(name, ok, detail=""):
 
 
 STEPS = ("Cool the burn under cool running water for 20 minutes. " * 30).strip()  # more than one passage
-BURNS = ("Burns are common at home.\n\n# What to do\n\n" + STEPS + "\n\n## When to get help\n\n"
+BURNS = ("Burns are common at home.\n\n# What to do\n\n" + STEPS + "\n\n# When to get help\n\n"
          "Get help for a burn bigger than your palm.")
 db = build_library.open_db()
 source_id = db.execute("INSERT INTO sources(key, label, topic, origin, done) VALUES('medlineplus','MedlinePlus (NIH)',"
@@ -97,6 +97,27 @@ check("a number too big for an id is 400, not a dropped connection", post("/api/
 check("an unknown id is 404", post("/api/save", {"id": 999999})[0] == 404)
 check("a missing or bad id is 400", post("/api/save", {})[0] == 400 and post("/api/save", {"id": "x"})[0] == 400)
 check("no token: 403", post("/api/save", {"id": ids[0]}, token=False)[0] == 403)
+
+# ---------- one passage ----------
+
+texts = {p["id"]: p["text"] for p in parts}
+steps = next(i for i in ids if "Cool the burn" in texts[i])
+code, out = post("/api/save", {"id": steps, "passage": True})
+with open(out.get("path", os.devnull), encoding="utf-8") as f:
+    one = f.read()
+number = ids.index(steps) + 1
+check("saving a passage writes only that passage, named by its heading and number",
+      code == 200 and out["name"] == f"Burns first aid - What to do, passage {number} (MedlinePlus (NIH)).txt"
+      and out["heading"] == "What to do" and out["number"] == number
+      and one.split("\n---\n", 1)[1].strip() == texts[steps].strip(), (code, out, one[:200]))
+check("its header names the article and the passage's place",
+      f"Passage {number} of {len(ids)} from “Burns: first aid”." in one, one[:300])
+code, again = post("/api/save", {"id": steps, "passage": True})
+check("the same passage again is the same file", again.get("already") is True and again.get("path") == out["path"], again)
+last = next(i for i in ids if "bigger than your palm" in texts[i] and i != steps)
+code, other = post("/api/save", {"id": last, "passage": True})
+check("another passage is another file", code == 200 and other["path"] != out["path"] and other.get("already") is False
+      and other["number"] == ids.index(last) + 1, other)
 
 code, out = post("/api/saved/open", {})
 check("Open folder opens the Saved Articles folder", code == 200 and opened == [SAVED], opened)

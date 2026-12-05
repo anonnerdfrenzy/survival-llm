@@ -1,4 +1,4 @@
-"""Checks for saved.py, which writes a library article (or one section of it) as a text file the person keeps.
+"""Checks for saved.py, which writes a library article (or one passage of it) as a text file the person keeps.
 No library and no Ollama: the article is a dict shaped like Library.document()'s.
 
 Usage: .venv/bin/python tests/saved_test.py"""
@@ -57,8 +57,9 @@ check("a deep folder leaves room for the name under Windows' 260-character limit
 check("more Windows device names: COM¹, CONIN$, and a space before the dot",
       saved.file_name("COM¹") == "Article COM¹.txt" and saved.file_name("CONIN$") == "Article CONIN$.txt"
       and saved.file_name("con .x").startswith("Article "), (saved.file_name("COM¹"), saved.file_name("con .x")))
-check("a section's file name holds its heading",
-      saved.file_name("Burns", "WikEM", "When to get help") == "Burns - When to get help (WikEM).txt")
+check("a passage's file name holds its heading and its number",
+      saved.file_name("Burns", "WikEM", "When to get help", number=4) == "Burns - When to get help, passage 4 (WikEM).txt"
+      and saved.file_name("Burns", "WikEM", number=1) == "Burns - passage 1 (WikEM).txt")
 
 # ---------- the folder ----------
 
@@ -75,13 +76,31 @@ root = os.path.abspath(os.sep)
 check("Your files at the top of a drive: the saved folder goes in the home folder",
       saved.folder_for(root) == os.path.join(os.path.expanduser("~"), "Survival LLM Saved Articles"), saved.folder_for(root))
 
-# ---------- sections ----------
+# ---------- passages ----------
 
-check("a section runs from the passage with its heading to the next heading", saved.section(DOC, 12) == [11, 12]
-      and saved.section(DOC, 11) == [11, 12] and saved.section(DOC, 13) == [13], [saved.section(DOC, i) for i in (11, 12, 13)])
-check("text before the first heading is a section of its own", saved.section(DOC, 10) == [10])
+check("a passage is its own text, with the heading it is under and its place in the article",
+      saved.passage(DOC, 11) == ("What to do", 2, "# What to do\n\n1. Cool the burn under running water."), saved.passage(DOC, 11))
+check("a passage that starts mid-list is saved as it is, under the heading from the passage before",
+      saved.passage(DOC, 12) == ("What to do", 3, "2. Cover it loosely with a clean cloth.\n3. Don't pop blisters."),
+      saved.passage(DOC, 12))
+check("a subsection's passage takes the subsection's heading",
+      saved.passage(DOC, 13) == ("When to get help", 4, "## When to get help\n\nGet help for a burn bigger than your palm."),
+      saved.passage(DOC, 13))
+check("text before the first heading has no heading", saved.passage(DOC, 10) == ("", 1, "Burns are common at home."))
+GLUED = {**DOC, "parts": [{"id": 1, "text": "A short opening.\n\n# Steps"}, {"id": 2, "text": "1. Do this.\n2. Then that."},
+                          {"id": 3, "text": "More steps for the person.\n\n# Next part\n\nOther."}]}
+check("a heading glued to the end of the passage before is still the heading (library/passages.py does that)",
+      saved.passage(GLUED, 2) == ("Steps", 2, "1. Do this.\n2. Then that."), saved.passage(GLUED, 2))
+check("a passage whose longest text is before a heading is under the heading above it",
+      saved.passage(GLUED, 3)[0] == "Steps", saved.passage(GLUED, 3))
+TAIL = {**DOC, "parts": [{"id": 1, "text": "## A\n\nFirst part of A."},
+                        {"id": 2, "text": "Short tail of A.\n\n## B\n\n" + "Purify water by boiling it. " * 20}]}
+check("a passage with a short tail of one section and all of the next: the next one's heading, the whole passage's text",
+      saved.passage(TAIL, 2)[0] == "B" and saved.passage(TAIL, 2)[2].startswith("Short tail of A."), saved.passage(TAIL, 2)[0])
+CODE = {**DOC, "parts": [{"id": 1, "text": "## Setup\n\nRun:\n\n```\n# install\nmake\n```\n\nThen boil water."}]}
+check("a # line inside a code block is not a heading", saved.passage(CODE, 1)[0] == "Setup", saved.passage(CODE, 1))
 try:
-    saved.section(DOC, 99)
+    saved.passage(DOC, 99)
     check("a part id that isn't in the article raises ValueError", False)
 except ValueError:
     check("a part id that isn't in the article raises ValueError", True)
@@ -95,11 +114,10 @@ check("the header has title, source with Official, web address, license and the 
       and "https://medlineplus.gov/burns.html" in head and "Public domain (U.S. government work)" in head
       and "December 5, 2026" in head, head)
 check("the whole article follows the header", "common at home" in whole and "bigger than your palm" in whole)
-part = saved.text(DOC, [11, 12], today=DAY)
-check("a section's file names its article and holds only that section",
-      part.startswith("Burns: first aid: What to do\n") and "A section of “Burns: first aid”" in part
-      and "Cool the burn" in part and "Don't pop blisters" in part and "common at home" not in part
-      and "bigger than your palm" not in part, part[:400])
+part = saved.text(DOC, saved.passage(DOC, 12), today=DAY)
+check("a passage's file names its article, heading and place, and holds only that passage",
+      part.startswith("Burns: first aid: What to do\n") and "Passage 3 of 4 from “Burns: first aid”." in part
+      and "Don't pop blisters" in part and "Cool the burn" not in part and "common at home" not in part, part[:400])
 bare = saved.text({**DOC, "url": "", "license": "", "official": False}, today=DAY)
 check("no web address or license: those lines are left out, not printed empty",
       "Web address" not in bare and "License" not in bare and "(Official)" not in bare, bare[:300])
@@ -120,13 +138,15 @@ other = {**DOC, "parts": [{"id": 10, "text": "Other text under the same title."}
 second, already = saved.save(folder, other, today=DAY)
 check("other text under the same title and source gets (2)",
       os.path.basename(second) == "Burns first aid (MedlinePlus (NIH)) (2).txt" and not already, second)
-p1, _ = saved.save(folder, DOC, [11, 12], today=DAY)
-p2, _ = saved.save(folder, DOC, [13], today=DAY)
-p3, _ = saved.save(folder, DOC, [10], today=DAY)
-check("each section is its own file, named by its heading",
-      [os.path.basename(p) for p in (p1, p2, p3)] == ["Burns first aid - What to do (MedlinePlus (NIH)).txt",
-                                                       "Burns first aid - When to get help (MedlinePlus (NIH)).txt",
-                                                       "Burns first aid - section (MedlinePlus (NIH)).txt"], (p1, p2, p3))
+p1, _ = saved.save(folder, DOC, saved.passage(DOC, 11), today=DAY)
+p2, _ = saved.save(folder, DOC, saved.passage(DOC, 12), today=DAY)
+p3, _ = saved.save(folder, DOC, saved.passage(DOC, 10), today=DAY)
+check("each passage is its own file, named by its heading and number, two under one heading included",
+      [os.path.basename(p) for p in (p1, p2, p3)] == ["Burns first aid - What to do, passage 2 (MedlinePlus (NIH)).txt",
+                                                       "Burns first aid - What to do, passage 3 (MedlinePlus (NIH)).txt",
+                                                       "Burns first aid - passage 1 (MedlinePlus (NIH)).txt"], (p1, p2, p3))
+p2again, already = saved.save(folder, DOC, saved.passage(DOC, 12), today=DAY)
+check("the same passage again writes no second file", p2again == p2 and already)
 
 blocked = os.path.join(TMP, "blocked")
 with open(blocked, "w") as f:

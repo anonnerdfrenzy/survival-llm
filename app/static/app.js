@@ -1100,17 +1100,29 @@ function readerTools() {
 let openDoc = null;
 function setOpenDoc(doc) {
   openDoc = doc;
-  $("reader-save").hidden = !doc;
+  $("reader-save").hidden = $("reader-save-passage").hidden = !doc;
+  els.readerBody.classList.toggle("picking", !!doc);
   readerTools();
 }
-async function saveArticle() {
+// Save selected passage saves the highlighted passage; a click on another one picks it instead (not a click on a link,
+// or one that ends a text selection).
+els.readerBody.addEventListener("click", (e) => {
+  const part = e.target.closest("section[data-id]");
+  if (!openDoc || !part || e.target.closest("a, button") || !window.getSelection().isCollapsed) return;
+  els.readerBody.querySelector("section.picked")?.classList.remove("picked");
+  openDoc.pick = +part.dataset.id;
+  if (!part.classList.contains("cited")) part.classList.add("picked");
+  readerNote();
+});
+async function saveArticle(e) {
   if (!openDoc) return;
-  const doc = openDoc, btn = $("reader-save");
+  const doc = openDoc, btn = e.currentTarget, passage = btn.id === "reader-save-passage";
   btn.disabled = true;
   readerNote("Saving…");
   let out = {}, ok = false;
   try {
-    const resp = await api("/api/save", { method: "POST", body: JSON.stringify({ id: doc.id, doc_id: doc.docId }) });
+    const body = passage ? { id: doc.pick, doc_id: doc.docId, passage: true } : { id: doc.id, doc_id: doc.docId };
+    const resp = await api("/api/save", { method: "POST", body: JSON.stringify(body) });
     out = await resp.json().catch(() => ({}));
     ok = resp.ok;
   } catch (err) {
@@ -1119,7 +1131,8 @@ async function saveArticle() {
   btn.disabled = false;
   if (openDoc !== doc) return;  // another article opened meanwhile
   if (!ok) { announce(readerNote(out.error || "Couldn't save. Is Survival LLM still running?", true).textContent); return; }
-  const note = readerNote(`${out.already ? "Already saved" : "Saved"} as “${out.name}” in ${out.folder}. `);
+  const what = passage ? ` passage ${out.number}${out.heading ? ` (under “${out.heading}”)` : ""}` : "";
+  const note = readerNote(`${out.already ? "Already saved" : "Saved"}${what} as “${out.name}” in ${out.folder}. `);
   const open = document.createElement("button");
   open.type = "button";
   open.className = "link";
@@ -1164,13 +1177,15 @@ async function openArticle(id, how = "This matched the search", opener = null) {
     return;
   }
   if (request !== readerRequest) return;  // a newer source was opened meanwhile
-  setOpenDoc(doc.source === "Your files" ? null : { id: doc.focus, docId: doc.doc_id });
+  const mine = doc.source === "Your files";
+  setOpenDoc(mine ? null : { id: doc.focus, docId: doc.doc_id, pick: doc.focus });
   let html = `<div class="doc-head"><h2 id="doc-title" tabindex="-1">${esc(doc.title)}</h2>
     <div class="src-line">${esc(doc.source)}${doc.official ? ' <span class="official" title="Published by a government or health agency. They do not endorse this app.">Official</span>' : ""}${doc.url ? " · " + esc(doc.url) : ""}</div>
     ${doc.license ? `<div class="src-line license">License: ${linkify(doc.license)}</div>` : ""}</div>`;
   for (const part of doc.parts) {
     const cited = part.id === doc.focus;
-    html += `<section class="${cited ? "cited" : ""}">${cited ? `<div class="cited-label">${esc(how)}</div>` : ""}${md(part.text)}</section>`;
+    const hint = cited && !mine ? `<div class="pick-hint">To save a different passage, click it, then Save selected passage.</div>` : "";
+    html += `<section class="${cited ? "cited" : ""}" data-id="${part.id}">${cited ? `<div class="cited-label">${esc(how)}</div>${hint}` : ""}${md(part.text)}</section>`;
   }
   els.readerBody.innerHTML = html;
   const target = els.readerBody.querySelector("section.cited");
@@ -1235,7 +1250,7 @@ lengthNote();
 els.searchForm.onsubmit = (e) => { e.preventDefault(); if (els.search.value.trim()) searchLibrary(els.search.value.trim()); };
 els.libraryBtn.onclick = () => { showReader(els.libraryBtn); els.search.focus(); };
 $("close-reader").onclick = hideReader;
-$("reader-save").onclick = saveArticle;
+$("reader-save").onclick = $("reader-save-passage").onclick = saveArticle;
 els.reader.onkeydown = (e) => { if (e.key === "Escape") hideReader(); };
 $("new-chat").onclick = () => { newChat(); els.input.focus(); };
 $("model-btn").onclick = openModels;

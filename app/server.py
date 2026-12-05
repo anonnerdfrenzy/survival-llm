@@ -1958,7 +1958,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, reply)
 
     def _save(self, body):
-        """Save the article holding passage body["id"] beside Your files. The page sends only the id: the server reads
+        """Save the article holding passage body["id"] beside Your files (body["passage"]: only that passage). The page sends only the id: the server reads
         the text and makes the file name. Computed at each save, the folder follows Your files when it moves."""
         try:
             pid = int(body.get("id"))
@@ -1975,14 +1975,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "That article isn't in the library now."})
         if "doc_id" in body and body["doc_id"] != doc["doc_id"]:  # ids are per library: it changed since the page opened it
             return self._send(409, {"error": "The library changed since this article opened. Open it again, then save."})
+        passage = saved.passage(doc, pid) if body.get("passage") else None
         folder = saved.folder_for(MY_DIR)
         try:
-            path, already = saved.save(folder, doc)
+            path, already = saved.save(folder, doc, passage)
         except FileExistsError:  # a file has the folder's name
             return self._send(500, {"error": f"Couldn't save: {folder} is a file, not a folder. Rename it and try again."})
         except OSError as exc:
             return self._send(500, {"error": save_failed(exc, folder)})
-        return self._send(200, {"path": path, "name": os.path.basename(path), "folder": folder, "already": already})
+        return self._send(200, {"path": path, "name": os.path.basename(path), "folder": folder, "already": already,
+                                "heading": passage[0] if passage else None, "number": passage[1] if passage else None})
 
     def _chat(self, body):
         model, question = body.get("model"), (body.get("message") or "").strip()
