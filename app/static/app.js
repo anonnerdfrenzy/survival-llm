@@ -252,8 +252,10 @@ document.addEventListener("focusin", leaveIfElsewhere);
 document.addEventListener("keydown", (e) => {
   if (!leave) return;
   if (e.key !== "Escape") { leaveIfElsewhere(e); return; }
-  e.preventDefault();   // this Esc answers "no"; it doesn't also close the window the button is in
-  e.stopPropagation();
+  if (document.querySelector("[data-armed]")) {  // this Esc answers "no"; it doesn't also close the window the button is in
+    e.preventDefault();
+    e.stopPropagation();
+  }  // else a redraw already took the waiting button away, and Esc does what it normally does
   leaveConfirm();
 }, true);
 
