@@ -193,10 +193,7 @@ gh release create "v$(cat packaging/VERSION)" dist/Survival-LLM-mac.zip dist/Sur
 python3 packaging/make_update.py "What's new" "..."   # writes docs/update.json; publish docs/ afterwards
 ```
 
-Set the version in `packaging/VERSION` first. After the build and before `gh release create`, run the accessibility
-checklist in [ACCESSIBILITY.md](ACCESSIBILITY.md) ("Checks").
-
-Installed copies read `docs/update.json` from the project's web page,
+Set the version in `packaging/VERSION` first. Installed copies read `docs/update.json` from the project's web page,
 download the zip for their system, check its size and SHA-256, and replace themselves with it.
 
 The Mac app bundles a portable Python, pywebview for its window, and Ollama. The Windows app bundles Python and

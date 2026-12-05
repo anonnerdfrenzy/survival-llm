@@ -1,6 +1,6 @@
 # Accessibility
 
-A person who uses a keyboard, a screen reader, zoom or reduced motion must be able to do everything in Survival LLM that anyone else can do. This file sets the standard, the rules a change must meet, and the checks before each release.
+A person who uses a keyboard, a screen reader, zoom or reduced motion must be able to do everything in Survival LLM that anyone else can do. This file sets the standard, the rules a change must meet, and how to check the app against them.
 
 ## Scope
 
@@ -16,7 +16,7 @@ Not covered: the words of library articles and AI answers (the app controls thei
 - The whole app is a web page inside a web view, so the W3C's Web Content Accessibility Guidelines (WCAG) apply to it directly.
 - 2.2 is the current version.
 - AA is the level most laws and policies ask for. W3C does not recommend AAA for a whole site, because some content cannot meet every AAA rule.
-- WCAG alone does not prove that a screen reader can follow a streaming chat. Only a screen reader pass can check that, so the release checklist has one.
+- WCAG alone does not prove that a screen reader can follow a streaming chat. Only a screen reader pass can check that, so the manual check has one.
 
 The app must work in each of these:
 
@@ -103,21 +103,17 @@ A new change must meet every Level A and AA rule. "Level" is the WCAG level, and
 
 ## Checks
 
+A check has two parts. The maintainer decides when to run them: before each release, on a schedule, or after a change to the page.
+
 ### Automated: `tests/a11y_test.py`
 
-A plain script in the style of the other tests (standard library only, `check(name, ok, detail)`). `tests/run_all.py` runs it with the rest. It reads files and starts nothing.
+A plain script in the style of the other tests, run by `tests/run_all.py`. It reads the page files (`index.html`, `app.css`, `docs/index.html`) and the window options in `app/server.py`, and checks the rules that are plain to see in them: names, labels, contrast of the color variables, reduced-motion rules, the zoom setting.
 
-It checks:
-- `<html>` has `lang`. No duplicate `id`. No positive `tabindex`.
-- Every button has text or an `aria-label`. Every field has a label.
-- Every `<dialog>` has an `aria-labelledby` that points at a real id.
-- Each text and background pair of CSS variables is 4.5:1 or more, in the light and the dark theme.
-- Every animation has a `prefers-reduced-motion` rule that turns it off.
-- The window is created with `zoomable=True`.
+What does not belong there:
+- Anything that needs the page to run: focus, announcements, zoom layout, markup that `app.js` builds. The manual check covers those.
+- New dependencies or a browser. The test uses the standard library only, like the rest of `tests/`.
 
-Most of the page is built in `app.js`, and this test does not run it. It cannot see focus or announcements. The manual checklist covers those.
-
-### Manual: before each release
+### Manual
 
 Run it in the app window, not a web browser. On the Mac, use `bin/dev --release`, and `bin/dev --new-user` for the setup screens. Run it on Mac and on Windows.
 
@@ -129,9 +125,4 @@ Run it in the app window, not a web browser. On the Mac, use `bin/dev --release`
 | Reduced motion | Turn on the system setting. Ask a question | Nothing blinks, spins or glides |
 | Themes | Dark mode on both systems, and one Windows contrast theme | All text is readable. The picked option and the focus outline are visible |
 
-### Who and when
-
-- Anyone who runs `python3 tests/run_all.py` runs the automated test.
-- The person who runs `packaging/build.sh` runs the manual checklist after the build and before `gh release create` (README, "Package the apps").
-- A new failure blocks the release, or goes in the release notes as a known problem.
-- After a change to `docs/index.html`, run the Keyboard and Zoom passes on that page in a web browser.
+After a change to `docs/index.html`, run the Keyboard and Zoom passes on that page in a web browser.
