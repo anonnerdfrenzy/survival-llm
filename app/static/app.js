@@ -1163,15 +1163,30 @@ function showRemembered(el, ev) {
 }
 
 // ---------- reader ----------
+// In a narrow window (820 px or less) the reader covers the whole page. The header and the chat under it are then
+// switched off (inert), so Tab stays in the reader and can't land on a control that is covered.
+const underReader = [document.querySelector("header.top"), document.querySelector("section.chat")];
+function coverPage() {
+  const covered = !els.reader.hidden && narrow();
+  const focusUnder = underReader.some((el) => el.contains(document.activeElement));
+  for (const el of underReader) el.inert = covered;
+  if (covered && focusUnder) els.search.focus();  // focus was on a control that is now covered
+}
+window.matchMedia("(max-width: 820px)").addEventListener("change", coverPage);  // the window got narrower or wider
+
 function showReader(opener) {
   if (opener) lastFocus = opener;
   els.reader.hidden = false;
   els.layout.classList.add("with-reader");
+  coverPage();
 }
 function hideReader() {
+  const focusInside = els.reader.contains(document.activeElement) || focusLost(null);
   els.reader.hidden = true;
   els.layout.classList.remove("with-reader");
+  coverPage();  // the page works again, before focus goes back to it
   if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
+  else if (focusInside) focusQuestion();  // what opened the reader is gone
 }
 
 async function openArticle(id, how = "This matched the search", opener = null) {
@@ -1257,7 +1272,12 @@ lengthNote();
 els.searchForm.onsubmit = (e) => { e.preventDefault(); if (els.search.value.trim()) searchLibrary(els.search.value.trim()); };
 els.libraryBtn.onclick = () => { showReader(els.libraryBtn); els.search.focus(); };
 $("close-reader").onclick = hideReader;
-els.reader.onkeydown = (e) => { if (e.key === "Escape") hideReader(); };
+// Esc closes the reader from inside it. While the reader covers the page, focus can also be on nothing (the page
+// itself), so Esc works from there too. A window open on top handles its own Esc.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || els.reader.hidden || document.querySelector("dialog[open]")) return;
+  if (els.reader.contains(e.target) || (narrow() && e.target === document.body)) hideReader();
+});
 $("new-chat").onclick = () => { newChat(); els.input.focus(); };
 $("model-btn").onclick = openModels;
 $("close-models").onclick = () => els.dialog.close();
