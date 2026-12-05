@@ -251,6 +251,8 @@ document.addEventListener("click", leaveIfElsewhere, true);
 document.addEventListener("focusin", leaveIfElsewhere);
 document.addEventListener("keydown", (e) => {
   if (!leave) return;
+  // A modifier key, or a shortcut (a screenshot, a screen reader's own keys), is not the person going elsewhere.
+  if (["Shift", "Control", "Alt", "Meta"].includes(e.key) || e.metaKey || e.ctrlKey) return;
   if (e.key !== "Escape") { leaveIfElsewhere(e); return; }
   if (document.querySelector("[data-armed]")) {  // this Esc answers "no"; it doesn't also close the window the button is in
     e.preventDefault();
@@ -405,8 +407,10 @@ const isArmed = (key) => armedKey === key;
 function arm(key, question, redraw) {
   leaveConfirm();
   armedKey = key;
-  leave = () => { armedKey = ""; redraw(); };  // back to its own label
   redraw();
+  // Set after the redraw: the redraw puts focus back where it was, which can be another button when a mouse or a
+  // screen reader pressed this one, and that must not count as leaving the question.
+  leave = () => { armedKey = ""; redraw(); };  // back to its own label
   announce(question);
 }
 let packNames = {};                         // pack id -> what the setup screen showed for it
@@ -662,7 +666,9 @@ function renderSetup() {
       announce("Setup is done. Survival LLM now works without internet.");
       sawSetup = false;
     }
+    const focusInside = els.setup.contains(document.activeElement);
     setupSig = ""; els.setup.innerHTML = "";
+    if (focusInside) focusQuestion();  // setup finished with focus on its screen, which is gone
     return;
   }
   const html = s.setup ? progressView(s) : chooseView(s);
@@ -1189,7 +1195,8 @@ function hideReader() {
   els.reader.hidden = true;
   els.layout.classList.remove("with-reader");
   coverPage();  // the page works again, before focus goes back to it
-  if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
+  // After a search, the reader's own search box counts as what opened it, and it is hidden now.
+  if (lastFocus && document.contains(lastFocus) && !els.reader.contains(lastFocus)) lastFocus.focus();
   else if (focusInside) focusQuestion();  // what opened the reader is gone
 }
 
