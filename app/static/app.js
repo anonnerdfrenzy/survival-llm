@@ -66,7 +66,7 @@ function inline(s) {
   return s
     .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    // An asterisk with a space after it (or before the closing one) is not emphasis: "2 * 3 * 4" is arithmetic
+    // Leaves arithmetic alone: 2 * 3 * 4
     .replace(/(^|[^*\w])\*(?=\S)([^*\n]*[^\s*])\*(?!\*)/g, "$1<em>$2</em>")
     .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "$1");
 }
