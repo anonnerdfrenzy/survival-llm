@@ -220,6 +220,12 @@ textarea:focus { border-color: var(--accent); }
 .reader-body.picking section { cursor: pointer; }
 .reader-body section.picked { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .reader-body .pick-hint { font-size: 13px; color: var(--muted); padding-top: 2px; }
+/* the copy buttons, in the corner of the article head and of each part: the text wraps round them */
+.reader-body section { display: flow-root; }
+.reader-body .copy { float: right; margin: 4px 0 6px 10px; padding: 5px; line-height: 0; color: var(--muted); }
+.reader-body .copy:hover { color: var(--text); }
+.reader-body .copy.done { color: var(--accent); border-color: var(--accent); }
+.reader-body .copy svg { display: block; }
 .reader-body .cited-label { font-size: 12px; font-weight: 650; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; padding-top: 8px; }
 .result { padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
 .result:hover .r-title { color: var(--accent); }

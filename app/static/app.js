@@ -1141,6 +1141,66 @@ async function saveArticle(e) {
   note.append(open);
   announce(note.textContent);
 }
+// The copy buttons: one in the corner of the article head (the whole article) and one in each passage. Each copies the
+// title and the source line, then the text as the reader shows it, so a pasted part still says where it came from.
+const COPY_ICON = `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/></svg>`;
+const COPIED_ICON = `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.5"/></svg>`;
+const copyButton = (label) => `<button type="button" class="ghost copy" aria-label="${label}">${COPY_ICON}</button>`;
+let copyHead = "";  // the open article's title and source line
+// The text of these parts as the reader shows it, without the reader's own labels and buttons. The browser gives the
+// shown text only for elements on the page, and leaves out list numbers and bullets, so a copy goes off-screen with
+// them written in.
+function shownText(parts) {
+  const box = document.createElement("div");
+  box.style.cssText = "position:absolute;left:-9999px;top:0;width:600px";
+  box.setAttribute("aria-hidden", "true");
+  for (const part of parts) {
+    const copy = part.cloneNode(true);
+    for (const own of copy.querySelectorAll(".copy, .cited-label, .pick-hint")) own.remove();
+    for (const list of copy.querySelectorAll("ul, ol")) {
+      let n = parseInt(list.getAttribute("start") ?? "1", 10);  // a list can start at 0
+      for (const item of list.children) item.prepend(list.tagName === "OL" ? `${n++}. ` : "• ");
+    }
+    box.append(copy);
+  }
+  els.readerBody.append(box);
+  const text = [...box.children].map((copy) => copy.innerText.trim()).filter(Boolean).join("\n\n");
+  box.remove();
+  return text;
+}
+const COPY_FAILED = "Couldn't copy. Select the text and copy it with the keyboard.";
+async function copyText(text) {
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* not allowed here: the older way, below */ }
+  }
+  const focused = document.activeElement, box = document.createElement("textarea");
+  box.value = text;
+  box.readOnly = true;
+  box.style.cssText = "position:fixed;left:-9999px;top:0";
+  document.body.append(box);
+  box.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { /* ok stays false */ }
+  box.remove();
+  focused?.focus({ preventScroll: true });
+  return ok;
+}
+els.readerBody.addEventListener("click", async (e) => {
+  const btn = e.target.closest("button.copy");
+  if (!btn) return;
+  const part = btn.closest("section");
+  const ok = await copyText(`${copyHead}\n\n${shownText(part ? [part] : els.readerBody.querySelectorAll("section"))}\n`);
+  if (!ok) {
+    announce(readerNote(COPY_FAILED, true).textContent);
+    return;
+  }
+  if ($("reader-note").textContent === COPY_FAILED) readerNote();  // a save's note stays
+  announce(part ? "Copied this passage, with the article's title and source." : "Copied the whole article, with its title and source.");
+  btn.classList.add("done");  // a check mark for two seconds
+  btn.innerHTML = COPIED_ICON;
+  clearTimeout(btn.timer);
+  btn.timer = setTimeout(() => { btn.classList.remove("done"); btn.innerHTML = COPY_ICON; }, 2000);
+});
 // One line under the toolbar buttons, for what a button just did; "" clears it.
 function readerNote(text = "", error = false) {
   const note = $("reader-note");
@@ -1179,13 +1239,14 @@ async function openArticle(id, how = "This matched the search", opener = null) {
   if (request !== readerRequest) return;  // a newer source was opened meanwhile
   const mine = doc.source === "Your files";
   setOpenDoc(mine ? null : { id: doc.focus, docId: doc.doc_id, pick: doc.focus });
-  let html = `<div class="doc-head"><h2 id="doc-title" tabindex="-1">${esc(doc.title)}</h2>
+  copyHead = `${doc.title}\n${doc.source}${doc.official ? " (Official)" : ""}${doc.url ? " · " + doc.url : ""}`;
+  let html = `<div class="doc-head">${copyButton("Copy the whole article")}<h2 id="doc-title" tabindex="-1">${esc(doc.title)}</h2>
     <div class="src-line">${esc(doc.source)}${doc.official ? ' <span class="official" title="Published by a government or health agency. They do not endorse this app.">Official</span>' : ""}${doc.url ? " · " + esc(doc.url) : ""}</div>
     ${doc.license ? `<div class="src-line license">License: ${linkify(doc.license)}</div>` : ""}</div>`;
   for (const part of doc.parts) {
     const cited = part.id === doc.focus;
     const hint = cited && !mine ? `<div class="pick-hint">To save a different passage, click it, then Save selected passage.</div>` : "";
-    html += `<section class="${cited ? "cited" : ""}" data-id="${part.id}">${cited ? `<div class="cited-label">${esc(how)}</div>${hint}` : ""}${md(part.text)}</section>`;
+    html += `<section class="${cited ? "cited" : ""}" data-id="${part.id}">${copyButton("Copy this passage")}${cited ? `<div class="cited-label">${esc(how)}</div>${hint}` : ""}${md(part.text)}</section>`;
   }
   els.readerBody.innerHTML = html;
   const target = els.readerBody.querySelector("section.cited");
