@@ -194,7 +194,7 @@ python3 packaging/make_update.py "What's new" "..."   # writes docs/update.json;
 ```
 
 Set the version in `packaging/VERSION` first. After the build and before `gh release create`, run the accessibility
-checklist in [ACCESSIBILITY.md](ACCESSIBILITY.md) (section 8).
+checklist in [ACCESSIBILITY.md](ACCESSIBILITY.md) ("Checks").
 
 Installed copies read `docs/update.json` from the project's web page,
 download the zip for their system, check its size and SHA-256, and replace themselves with it.
