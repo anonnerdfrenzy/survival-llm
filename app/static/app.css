@@ -155,7 +155,7 @@ body.onboarding #composer { display: none; }
 .setup.compact .ob-hero, .setup.compact .ob-tip, .setup.compact .ob-foot { display: none; }
 
 /* messages */
-.msg { margin: 0 auto 18px; }
+.msg { margin: 0 auto 18px; position: relative; }  /* relative: keeps the hidden speaker name inside the scrolling list */
 .msg.user .bubble {
   background: var(--user); border-radius: 14px; padding: 10px 14px; margin-left: auto; width: fit-content;
   max-width: 85%; white-space: pre-wrap;

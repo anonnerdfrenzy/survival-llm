@@ -755,10 +755,12 @@ els.status.addEventListener("click", (e) => {
 });
 
 // ---------- chat ----------
-function addMessage(role, html) {
+// who: the speaker's name. Only the look of a message shows who wrote it, so a screen reader gets it as a heading
+// before the message; a heading also lets the person jump from one message to the next.
+function addMessage(role, who, html) {
   const div = document.createElement("div");
   div.className = "msg " + role;
-  div.innerHTML = html;
+  div.innerHTML = `<h2 class="sr-only">${esc(who)}</h2>` + html;
   els.messages.appendChild(div);
   return div;
 }
@@ -806,8 +808,8 @@ async function ask(text) {
   const model = currentModel;
   const firstLoad = !isLoaded(model);
   els.welcome.hidden = true;
-  addMessage("user", `<div class="bubble">${esc(text)}</div>`);
-  const msg = addMessage("assistant", `<details class="how" open><summary>Working on it…</summary><div class="activity"></div></details>
+  addMessage("user", "You asked:", `<div class="bubble">${esc(text)}</div>`);
+  const msg = addMessage("assistant", `Answer from ${nameOf(model)}:`, `<details class="how" open><summary>Working on it…</summary><div class="activity"></div></details>
     <div class="answer cursor"></div><div class="remembered"></div>
     <div class="answer-foot"><div class="meta"></div><button type="button" class="link reasoning-btn" aria-expanded="false">Show reasoning</button></div>
     <div class="reasoning" hidden><div class="reasoning-head"></div><div class="reasoning-note"></div><div class="reasoning-body"></div></div>
