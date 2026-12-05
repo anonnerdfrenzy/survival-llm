@@ -1090,6 +1090,20 @@ function showRemembered(el, ev) {
 }
 
 // ---------- reader ----------
+// The toolbar row above the article (Back, the save buttons) shows only while one of its buttons does.
+function readerTools() {
+  const buttons = [...document.querySelectorAll("#reader-tools .reader-buttons > *")];
+  $("reader-tools").hidden = !buttons.some((b) => !b.hidden) && $("reader-note").hidden;
+}
+// One line under the toolbar buttons, for what a button just did; "" clears it.
+function readerNote(text = "", error = false) {
+  const note = $("reader-note");
+  note.textContent = text;
+  note.classList.toggle("error", error);
+  note.hidden = !text;
+  readerTools();
+  return note;
+}
 function showReader(opener) {
   if (opener) lastFocus = opener;
   els.reader.hidden = false;

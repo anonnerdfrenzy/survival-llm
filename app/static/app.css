@@ -253,6 +253,12 @@ textarea:focus { border-color: var(--accent); }
 .files-foot .meta { flex: 1; margin: 0; overflow-wrap: anywhere; }
 #files-move-status:empty { display: none; }
 .reader-lib { margin: 0; padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+/* Back and the save buttons for the open article: outside the scrolling body, so they stay in view */
+.reader-tools { padding: 6px 12px; border-bottom: 1px solid var(--line); }
+.reader-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.reader-buttons .ghost { font-size: 14px; padding: 4px 10px; }
+.reader-note { margin: 6px 0 0; overflow-wrap: anywhere; }
+.reader-buttons:empty { display: none; }
 #library-body h3 { margin: 18px 0 4px; font-size: 16px; }
 #library-body h3:first-child { margin-top: 4px; }
 #library-body p { margin: 4px 0; }
