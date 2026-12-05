@@ -85,6 +85,8 @@ for what, part in (("the article title", ".doc-head h2:focus-visible"), ("the re
           any(part in [s.strip() for s in sel.split(",")] and re.search(OUTLINE, body) for sel, body in rules(css)),
           f"no {part} rule with the outline")
 check("the reader's scrolling text is a Tab stop", 'tabindex="0"' in tag(html, "reader-body"), tag(html, "reader-body"))
+check("that Tab stop has a role and a name for a screen reader",
+      "role=" in tag(html, "reader-body") and "aria-label=" in tag(html, "reader-body"), tag(html, "reader-body"))
 
 # ---- Tab reaches links in the Mac app window (WCAG 2.1.1) ----
 # The Mac's web view skips links on Tab unless a preference is on, and the window code turns it on. The function is
