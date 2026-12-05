@@ -150,8 +150,24 @@ function schedulePoll() {
   pollTimer = setTimeout(loadStatus, quick ? 1500 : isReady() ? 15000 : 6000);
 }
 
+// A redraw replaces the buttons inside it, and a replaced button loses keyboard focus. These two put focus back.
+// focusedIn: the id of the control in box that has focus, taken before the redraw ("" when focus is somewhere else).
+const focusedIn = (box) => (box.contains(document.activeElement) ? document.activeElement.id || "none" : "");
+// refocus: after the redraw, focus the control with that id again. When it is gone, focus goes to fallback, a named
+// place, so that it never drops to the page.
+function refocus(id, fallback) {
+  if (!id) return;
+  const el = $(id);
+  if (el && !el.disabled) el.focus(); else fallback.focus();
+}
+
 function setStatus(kind, html) {
-  els.status.innerHTML = `<span class="dot ${kind}"></span>${html}`;
+  const next = `<span class="dot ${kind}"></span>${html}`;
+  if (els.status.dataset.sig === next) return;  // unchanged: a redraw on every status check would take focus off its button
+  els.status.dataset.sig = next;
+  const focused = focusedIn(els.status);
+  els.status.innerHTML = next;
+  refocus(focused, els.status);  // its button is gone ("Start it", once the engine starts): the line that replaced it
 }
 
 function renderStatus() {
@@ -179,12 +195,16 @@ function showModel() {
   const entry = state?.catalog.find((c) => c.model === currentModel && c.installed);
   els.modelName.textContent = nameOf(currentModel);
   els.using.hidden = !currentModel;
-  if (currentModel) {
-    els.using.innerHTML = `Answering with <strong>${esc(nameOf(currentModel))}</strong>`
-      + (entry ? ` by ${esc(entry.maker)}. ${esc(entry.blurb)}` : ".")
-      + ` <button class="ghost" type="button" id="change-model">Change model</button>`;
-    $("change-model").onclick = openModels;
-  }
+  if (!currentModel) return;
+  const html = `Answering with <strong>${esc(nameOf(currentModel))}</strong>`
+    + (entry ? ` by ${esc(entry.maker)}. ${esc(entry.blurb)}` : ".")
+    + ` <button class="ghost" type="button" id="change-model">Change model</button>`;
+  if (els.using.dataset.sig === html) return;  // unchanged: keep the button that keyboard focus may be on
+  els.using.dataset.sig = html;
+  const focused = focusedIn(els.using);  // after a model switch, focus is back on Change model, which this replaces
+  els.using.innerHTML = html;
+  $("change-model").onclick = openModels;
+  refocus(focused, $("change-model"));
 }
 
 function warm(model) {
@@ -1420,10 +1440,12 @@ function renderUpdates() {
   }
   if (html === updatesSig) return;  // rebuilding an unchanged window would knock keyboard focus off its buttons
   updatesSig = html;
+  const focused = focusedIn($("updates-body"));
   $("updates-body").innerHTML = html;
   if ($("install-update")) $("install-update").onclick = installUpdate;
   if ($("update-library")) $("update-library").onclick = () => startLibraryDownload(r.library.id);
   if ($("updates-library")) $("updates-library").onclick = () => { updatesDialog.close(); openLibrary(); };
+  refocus(focused, $("close-updates"));  // a button that a download replaced: the nearest one that remains
 }
 
 async function installUpdate() {

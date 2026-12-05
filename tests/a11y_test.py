@@ -41,7 +41,14 @@ def blocks(css, at_rule):
     return found
 
 
+def tag(html, element_id):
+    """The opening tag of the element with this id, or "" when there is none."""
+    found = re.search(r"<[a-z]+\b[^>]*\bid=\"" + re.escape(element_id) + r"\"[^>]*>", html)
+    return found.group(0) if found else ""
+
+
 css = re.sub(r"/\*.*?\*/", "", read(STATIC, "app.css"), flags=re.S)
+html = read(STATIC, "index.html")
 
 # ---- nothing blinks or moves for more than 5 seconds (WCAG 2.2.2) ----
 # An animation that never ends is allowed only with a reduced-motion rule that turns it off (the setup spinner).
@@ -54,6 +61,10 @@ for sel in endless:
 check("the typing cursor does not animate",
       not any(".cursor" in sel and "animation" in body for sel, body in rules(css)), "a .cursor rule animates")
 check("no blink animation is defined", not re.search(r"@keyframes\s+blink\b", css), "@keyframes blink")
+
+# ---- focus moves to a named place when its control goes away (WCAG 2.4.3) ----
+# app.js focuses the status line when the button in it goes away ("Start it"). Without a tabindex it can't take focus.
+check("the status line can take focus", 'tabindex="-1"' in tag(html, "status"), tag(html, "status") or "no #status")
 
 print(f"\n{'all passed' if not FAILS else str(len(FAILS)) + ' failed'}")
 sys.exit(1 if FAILS else 0)
