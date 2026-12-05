@@ -244,12 +244,12 @@ function confirmClick(btn, prompt) {
   announce(prompt);
   return false;
 }
-// Leaving the question: Esc, or a click, a key press or focus anywhere but on the waiting button. Focus alone would
-// not do: in the Mac app window a mouse click does not move focus to a button.
+// Leaving the question: Esc, or a click or a key press anywhere but on the waiting button. Focus is not watched: in
+// the Mac app window a mouse click does not move focus to a button, and where a click does move it, putting the label
+// back on mouse-down shifts the buttons beside it out from under the pointer. Tab away is caught when the key comes
+// up, on the control that focus moved to.
 const leaveIfElsewhere = (e) => { if (leave && !e.target.closest?.("[data-armed]")) leaveConfirm(); };
-document.addEventListener("click", leaveIfElsewhere, true);
-document.addEventListener("focusin", leaveIfElsewhere);
-document.addEventListener("keydown", (e) => {
+const leaveOnKey = (e) => {
   if (!leave) return;
   // A modifier key, or a shortcut (a screenshot, a screen reader's own keys), is not the person going elsewhere.
   if (["Shift", "Control", "Alt", "Meta"].includes(e.key) || e.metaKey || e.ctrlKey) return;
@@ -259,7 +259,10 @@ document.addEventListener("keydown", (e) => {
     e.stopPropagation();
   }  // else a redraw already took the waiting button away, and Esc does what it normally does
   leaveConfirm();
-}, true);
+};
+document.addEventListener("click", leaveIfElsewhere, true);
+document.addEventListener("keydown", leaveOnKey, true);
+document.addEventListener("keyup", leaveOnKey, true);
 
 function selectModel(model, btn = null) {
   if (model === currentModel) { els.dialog.close(); return; }
@@ -408,8 +411,6 @@ function arm(key, question, redraw) {
   leaveConfirm();
   armedKey = key;
   redraw();
-  // Set after the redraw: the redraw puts focus back where it was, which can be another button when a mouse or a
-  // screen reader pressed this one, and that must not count as leaving the question.
   leave = () => { armedKey = ""; redraw(); };  // back to its own label
   announce(question);
 }
