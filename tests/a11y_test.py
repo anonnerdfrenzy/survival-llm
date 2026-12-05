@@ -47,8 +47,15 @@ def tag(html, element_id):
     return found.group(0) if found else ""
 
 
+def function(source, name):
+    """The text of one top-level function in a Python file, or "" when there is none."""
+    found = re.search(rf"^def {name}\(.*?(?=^\S)", source, flags=re.S | re.M)
+    return found.group(0) if found else ""
+
+
 css = re.sub(r"/\*.*?\*/", "", read(STATIC, "app.css"), flags=re.S)
 html = read(STATIC, "index.html")
+server = read(ROOT, "app", "server.py")
 
 # ---- nothing blinks or moves for more than 5 seconds (WCAG 2.2.2) ----
 # An animation that never ends is allowed only with a reduced-motion rule that turns it off (the setup spinner).
@@ -78,6 +85,46 @@ for what, part in (("the article title", ".doc-head h2:focus-visible"), ("the re
           any(part in [s.strip() for s in sel.split(",")] and re.search(OUTLINE, body) for sel, body in rules(css)),
           f"no {part} rule with the outline")
 check("the reader's scrolling text is a Tab stop", 'tabindex="0"' in tag(html, "reader-body"), tag(html, "reader-body"))
+
+# ---- Tab reaches links in the Mac app window (WCAG 2.1.1) ----
+# The Mac's web view skips links on Tab unless a preference is on, and the window code turns it on. The function is
+# run here on its own, with stand-ins for the window, so the server is not imported.
+namespace = {}
+exec(function(server, "tab_reaches_links") or "tab_reaches_links = None", namespace)
+tab_reaches_links = namespace["tab_reaches_links"]
+check("the window code has tab_reaches_links", callable(tab_reaches_links), "no such function in app/server.py")
+if callable(tab_reaches_links):
+    asked = []
+
+    class Preferences:
+        def setValue_forKey_(self, value, key):
+            asked.append((key, value))
+
+    class Part:  # stands in for the web view and its configuration
+        def configuration(self):
+            return self
+
+        def preferences(self):
+            return Preferences()
+
+    class Window:
+        uid = "main"
+
+        def __init__(self, instances):
+            self.gui = type("Gui", (), {"BrowserView": type("BrowserView", (), {"instances": instances})})
+
+    tab_reaches_links(Window({"main": type("Instance", (), {"webview": Part()})}))
+    check("it turns on the web view's Tab-to-links preference", asked == [("tabFocusesLinks", True)], repr(asked))
+    try:
+        tab_reaches_links(Window({}))  # no web view for this window, as on another pywebview version
+        tab_reaches_links(object())
+        check("it never raises, so the window still opens", True)
+    except Exception as exc:
+        check("it never raises, so the window still opens", False, repr(exc))
+opens = function(server, "open_window")
+check("the Mac window turns it on before it shows",
+      re.search(r'if sys\.platform == "darwin":\s+window\.events\.before_show \+= tab_reaches_links', opens) is not None,
+      "open_window does not add tab_reaches_links to before_show on the Mac only")
 
 print(f"\n{'all passed' if not FAILS else str(len(FAILS)) + ' failed'}")
 sys.exit(1 if FAILS else 0)
