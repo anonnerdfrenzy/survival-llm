@@ -195,7 +195,7 @@ def run_tool(library, name, args):
     """Run one tool call. Returns (text for the model, event for the screen or None)."""
     if name == "search_library":
         query, topic = str(args.get("query", "")), args.get("topic") or "any"
-        if topic not in TOPICS:  # Ollama doesn't enforce the enum, and some models send a source name
+        if topic not in TOPICS:  # the tool's topic list isn't enforced, and a topic outside it would match nothing
             topic = "any"
         hits = library.search(query, topic=topic)
         event = {"type": "search", "query": query, "topic": topic,
