@@ -693,15 +693,17 @@ async function startSetup(e) {
   const btn = e.currentTarget, focused = document.activeElement === btn;  // read now: a disabled button can't keep focus
   btn.disabled = true;
   const body = { pack: needs.library ? choice.pack : null, model: needs.ai ? choice.model : null };
+  let started = false;
   try {
     const resp = await api("/api/setup", { method: "POST", body: JSON.stringify(body) });
-    if (!resp.ok) announce((await resp.json().catch(() => ({}))).error || "Couldn't start the download.");
+    started = resp.ok;
+    if (!started) announce((await resp.json().catch(() => ({}))).error || "Couldn't start the download.");
     else announce("Downloading. This page shows how far along it is.");
   } catch { /* the status poll shows any problem */ }
   await loadStatus();
   // The progress screen replaced the Download button: focus its one button. If the download didn't start, the same
   // Download button is still on the page, so it works again and takes focus back.
-  if (btn.isConnected) btn.disabled = false;
+  if (!started && btn.isConnected) btn.disabled = false;
   if (focused && focusLost(btn)) ($("ob-change") || $("ob-start"))?.focus();
 }
 
