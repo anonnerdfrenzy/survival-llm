@@ -706,7 +706,8 @@ async function startSetup(e) {
 async function changeSetup() {
   try { await api("/api/setup/cancel", { method: "POST", body: "{}" }); } catch { /* shown via status */ }
   setupSig = "";
-  loadStatus();
+  await loadStatus();
+  if (focusLost(null)) focusQuestion();  // the progress screen and its button are gone: the first choice on the setup screen
 }
 
 // ---------- the Library window: which pack is installed, the other one, and where it's kept (#4, #9) ----------
