@@ -195,13 +195,13 @@ def run_tool(library, name, args):
     """Run one tool call. Returns (text for the model, event for the screen or None)."""
     if name == "search_library":
         query, topic = str(args.get("query", "")), args.get("topic") or "any"
-        if topic not in TOPICS:  # a source name ("Ready.gov") or a made-up topic would match nothing at all
+        if topic not in TOPICS:  # Ollama doesn't enforce the enum, and some models send a source name
             topic = "any"
         hits = library.search(query, topic=topic)
         event = {"type": "search", "query": query, "topic": topic,
                  "results": [{k: h[k] for k in ("id", "title", "source", "official")} for h in hits]}
         if not hits:
-            if topic != "any":  # say the filter may be why, so the model doesn't only keep rewording
+            if topic != "any":  # told only to reword, a model keeps the same topic and misses again
                 return f'No results in topic "{topic}". Try topic "any", or different or fewer keywords.', event
             return "No results. Try different or fewer keywords.", event
         return "\n\n".join(f"[id {h['id']}] {h['title']} ({h['source']})\n{h['snippet']}" for h in hits), event
