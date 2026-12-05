@@ -932,8 +932,8 @@ async function ask(text) {
       else if (ev.type === "read") note(lookupLabel(ev), ev.id, "The answer used this part");
       else if (ev.type === "show") {
         note(lookupLabel(ev), ev.id, "The answer pointed here");
-        // Not over an article the person opened from their own search: they are reading it, and Back would be lost.
-        if (!narrow() && !(keptResults && !els.reader.hidden)) openArticle(ev.id, "The answer pointed here");
+        // Not over the person's own searching (results, an article from them) while the panel is open.
+        if (!narrow() && !(readerMine && !els.reader.hidden)) openArticle(ev.id, "The answer pointed here");
       } else if (ev.type === "token") {
         answer += ev.text;
         if (!queued) { queued = true; requestAnimationFrame(render); }
@@ -1116,6 +1116,9 @@ function hideReader() {
   if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
 }
 
+// The panel shows the person's own searching (results, an article from them), not a chat source: an answer
+// then doesn't replace it on its own.
+let readerMine = false;
 // The person's result list while they read an article from it: its elements (so their click handlers stay), where it
 // was scrolled to, and which result was opened, for Back.
 let keptResults = null;
@@ -1143,6 +1146,7 @@ async function openArticle(id, how = "This matched the search", opener = null, f
   const request = ++readerRequest;
   showReader(opener);
   if (fromQuery === null || !keptResults) keepResults(fromQuery, id);  // from a result list: keep the list once
+  readerMine = fromQuery !== null;
   readerNote();
   els.readerBody.innerHTML = `<p class="meta">Opening…</p>`;
   let doc;
@@ -1177,6 +1181,7 @@ async function searchLibrary(q) {
   showReader(els.search);
   keepResults(null);
   readerNote();
+  readerMine = true;
   els.readerBody.innerHTML = `<p class="meta">Searching…</p>`;
   let results = [];
   try { results = (await (await api(`/api/search?q=${encodeURIComponent(q)}`)).json()).results; } catch { /* below */ }
