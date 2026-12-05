@@ -2088,7 +2088,10 @@ def open_window(url):
         window = webview.create_window(f"Survival LLM (dev: {DEV})" if DEV else "Survival LLM", url, width=1280,
                                        height=860, min_size=(420, 520), text_select=True)
         if sys.platform == "darwin":
-            window.events.before_show += tab_reaches_links
+            try:
+                window.events.before_show += tab_reaches_links
+            except Exception:  # a pywebview without this event: the window still opens, with links left as they were
+                pass
         quit_hooks.append(window.destroy)
         windows.append(window)
         webview.start(gui="edgechromium" if os.name == "nt" else None, private_mode=False,

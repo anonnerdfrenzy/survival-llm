@@ -122,9 +122,10 @@ if callable(tab_reaches_links):
     except Exception as exc:
         check("it never raises, so the window still opens", False, repr(exc))
 opens = function(server, "open_window")
-check("the Mac window turns it on before it shows",
-      re.search(r'if sys\.platform == "darwin":\s+window\.events\.before_show \+= tab_reaches_links', opens) is not None,
-      "open_window does not add tab_reaches_links to before_show on the Mac only")
+check("the Mac window turns it on before it shows, and a pywebview without that event still gets its window",
+      re.search(r'if sys\.platform == "darwin":\s+try:\s+window\.events\.before_show \+= tab_reaches_links\s+except Exception:',
+                opens) is not None,
+      "open_window does not add tab_reaches_links to before_show on the Mac only, inside its own try")
 
 print(f"\n{'all passed' if not FAILS else str(len(FAILS)) + ' failed'}")
 sys.exit(1 if FAILS else 0)
