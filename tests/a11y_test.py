@@ -66,5 +66,18 @@ check("no blink animation is defined", not re.search(r"@keyframes\s+blink\b", cs
 # app.js focuses the status line when the button in it goes away ("Start it"). Without a tabindex it can't take focus.
 check("the status line can take focus", 'tabindex="-1"' in tag(html, "status"), tag(html, "status") or "no #status")
 
+# ---- focus is always visible in the reader (WCAG 2.4.7) ----
+# The article title takes focus when an article opens, and the scrolling text is a Tab stop so the arrow keys can
+# scroll it. Both must show the app's focus outline. Text boxes have their own focus style and are not checked here.
+OUTLINE = r"outline\s*:\s*2px solid var\(--accent\)"
+reader_rules = [(sel, body) for sel, body in rules(css) if ".reader" in sel or ".doc-head" in sel]
+hidden = [sel for sel, body in reader_rules if re.search(r"outline\s*:\s*(none|0)\b", body)]
+check("no rule removes a focus outline in the reader", not hidden, "; ".join(hidden))
+for what, part in (("the article title", ".doc-head h2:focus-visible"), ("the reader's scrolling text", ".reader-body:focus-visible")):
+    check(f"{what} shows the focus outline",
+          any(part in [s.strip() for s in sel.split(",")] and re.search(OUTLINE, body) for sel, body in rules(css)),
+          f"no {part} rule with the outline")
+check("the reader's scrolling text is a Tab stop", 'tabindex="0"' in tag(html, "reader-body"), tag(html, "reader-body"))
+
 print(f"\n{'all passed' if not FAILS else str(len(FAILS)) + ' failed'}")
 sys.exit(1 if FAILS else 0)
