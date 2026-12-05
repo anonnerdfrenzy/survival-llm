@@ -160,6 +160,14 @@ function refocus(id, fallback) {
   const el = $(id);
   if (el && !el.disabled) el.focus(); else fallback.focus();
 }
+// The named place for focus when the control that was pressed goes away: the question box, or the setup screen while
+// there is no question box yet.
+function focusQuestion() {
+  if (els.input.offsetParent) els.input.focus();
+  else els.setup.querySelector("input:not(:disabled), button:not(:disabled)")?.focus();
+}
+// True when focus is on nothing, or still on el. Only then is it right to move it: the person hasn't gone elsewhere.
+const focusLost = (el) => !document.activeElement || document.activeElement === document.body || document.activeElement === el;
 
 function setStatus(kind, html) {
   const next = `<span class="dot ${kind}"></span>${html}`;
@@ -986,7 +994,7 @@ async function ask(text) {
           more.type = "button";
           more.className = "ghost keep-going";
           more.textContent = "Keep going";
-          more.onclick = () => { if (busy) return; more.remove(); ask("Please continue exactly where you stopped."); };
+          more.onclick = () => { if (busy) return; more.remove(); focusQuestion(); ask("Please continue exactly where you stopped."); };
           reasoning.after(more);
         }
         announce(`Answer ready from ${nameOf(model)}.`);
@@ -1089,7 +1097,10 @@ function showRemembered(el, ev) {
   undo.type = "button";
   undo.className = "link";
   undo.textContent = "Undo";
+  const see = seeMemoryButton();
   undo.onclick = async () => {
+    const focused = document.activeElement === undo;  // read now: a disabled button can't keep focus
+    const moveTo = (el) => { if (focused && focusLost(undo)) el.focus(); };
     undo.disabled = true;
     try {
       const resp = await api("/api/memory/undo", { method: "POST", body: JSON.stringify(ev) });
@@ -1098,15 +1109,17 @@ function showRemembered(el, ev) {
                            delete: `Undone: it remembers “${ev.old}” again` }[ev.action];
       undo.remove();
       sep.remove();
+      moveTo(see);  // Undo is gone: the button next to it
     } catch (err) {
       if (!(err instanceof StaleTab)) {
         text.textContent = `${said[ev.action]}. Couldn't undo it here, maybe because the note was edited since; change it in Memory.`;
         undo.remove();
         sep.remove();
-      } else undo.disabled = false;
+        moveTo(see);
+      } else { undo.disabled = false; moveTo(undo); }
     }
   };
-  row.append(text, sep, undo, " · ", seeMemoryButton());
+  row.append(text, sep, undo, " · ", see);
   el.appendChild(row);
   return text.textContent;
 }
@@ -1188,7 +1201,8 @@ els.input.onkeydown = (e) => {
   if (!busy) els.composer.requestSubmit();  // Enter never stops an answer; only the Stop button does
 };
 els.input.oninput = autosize;
-for (const b of document.querySelectorAll(".example")) b.onclick = () => ask(b.textContent);
+// The examples go away with the first question, so focus moves to the question box.
+for (const b of document.querySelectorAll(".example")) b.onclick = () => { ask(b.textContent); focusQuestion(); };
 els.length.value = recall("length") || "normal";
 els.reasoning.value = recall("reasoning") || "off";
 if (!els.reasoning.value) els.reasoning.value = "off";  // a value saved by a version with other choices
@@ -1468,6 +1482,7 @@ $("banner-dismiss").onclick = () => {
   else remember("update-dismissed", state?.update?.app || "");
   $("update-banner").hidden = true;
   renderVersion();  // the library's offer can show next
+  if ($("update-banner").hidden) focusQuestion(); else $("banner-dismiss").focus();  // hiding the button dropped focus
 };
 
 // ---------- memory: the AI's notes about the person, viewable and editable ----------
