@@ -169,8 +169,7 @@ body.onboarding #composer { display: none; }
 .answer li { margin: 2px 0; }
 .answer code, .reader-body code { background: var(--user); padding: 1px 5px; border-radius: 5px; font-size: 14px; }
 .answer pre { background: var(--user); padding: 10px; border-radius: 8px; overflow-x: auto; }
-.cursor::after { content: "▍"; color: var(--accent); animation: blink 1s steps(2) infinite; }
-@keyframes blink { 50% { opacity: 0; } }
+.cursor::after { content: "▍"; color: var(--accent); }  /* steady: a blink that runs for the whole answer can't be stopped */
 .meta { color: var(--muted); font-size: 13px; margin-top: 6px; }
 .sources { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .sources .label { color: var(--muted); font-size: 13px; width: 100%; }
