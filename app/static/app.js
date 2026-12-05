@@ -220,14 +220,42 @@ function warm(model) {
 }
 
 // A second click confirms. (A browser confirm box looks out of place in the app window: "127.0.0.1 says".)
+// The question stays on the button until the person answers it or leaves it. No timer takes it away: someone who
+// reads slowly, or uses a screen reader, needs longer than a few seconds. One question waits at a time.
+let leave = null;  // puts the waiting button back to its own label
+function leaveConfirm() {
+  const back = leave;
+  leave = null;
+  back?.();
+}
 function confirmClick(btn, prompt) {
-  if (!btn || btn.dataset.armed) return true;
-  const original = btn.textContent;
+  if (!btn) return true;
+  if (btn.dataset.armed) { leaveConfirm(); return true; }
+  leaveConfirm();
+  const original = btn.textContent, name = btn.getAttribute("aria-label");
   btn.dataset.armed = "1";
   btn.textContent = prompt;
-  setTimeout(() => { delete btn.dataset.armed; btn.textContent = original; }, 4000);
+  if (name) btn.setAttribute("aria-label", prompt);  // a fixed spoken name would hide the question from a screen reader
+  leave = () => {
+    delete btn.dataset.armed;
+    btn.textContent = original;
+    if (name) btn.setAttribute("aria-label", name);
+  };
+  announce(prompt);
   return false;
 }
+// Leaving the question: Esc, or a click, a key press or focus anywhere but on the waiting button. Focus alone would
+// not do: in the Mac app window a mouse click does not move focus to a button.
+const leaveIfElsewhere = (e) => { if (leave && !e.target.closest?.("[data-armed]")) leaveConfirm(); };
+document.addEventListener("click", leaveIfElsewhere, true);
+document.addEventListener("focusin", leaveIfElsewhere);
+document.addEventListener("keydown", (e) => {
+  if (!leave) return;
+  if (e.key !== "Escape") { leaveIfElsewhere(e); return; }
+  e.preventDefault();   // this Esc answers "no"; it doesn't also close the window the button is in
+  e.stopPropagation();
+  leaveConfirm();
+}, true);
 
 function selectModel(model, btn = null) {
   if (model === currentModel) { els.dialog.close(); return; }
@@ -368,13 +396,16 @@ const speedText = (bytesPerSecond) => {  // in megabits a second (Mb/s), like in
   return `${mbits >= 10 ? Math.round(mbits) : mbits.toFixed(1)} Mb/s`;
 };
 let doneJobs = new Set(), setupSig = "", sawSetup = false;
-let armedKey = "", armedUntil = 0;  // a button waiting for its second click, kept while the screen redraws
-const isArmed = (key) => armedKey === key && Date.now() < armedUntil;
-function arm(key, redraw) {
+// A button waiting for its second click on a screen that redraws: the redraw writes the question as its label (and
+// marks it data-armed), so the question stays through every status check. confirmClick's rules for leaving apply.
+let armedKey = "";
+const isArmed = (key) => armedKey === key;
+function arm(key, question, redraw) {
+  leaveConfirm();
   armedKey = key;
-  armedUntil = Date.now() + 5000;
+  leave = () => { armedKey = ""; redraw(); };  // back to its own label
   redraw();
-  setTimeout(redraw, 5100);  // back to its own label
+  announce(question);
 }
 let packNames = {};                         // pack id -> what the setup screen showed for it
 let choice = { pack: null, model: null };   // what is picked on the setup screen
@@ -590,7 +621,7 @@ function progressView(s) {
     ${tip}
     <p class="meta ob-foot">Leave Survival LLM open, with the computer plugged in if you can. If the internet drops or the
       computer sleeps, it carries on by itself; if you quit, it picks up where it left off the next time you open it.
-      <button class="link" type="button" id="ob-change">${isArmed("change") ? "Click again to stop the download and choose again" : "Change what to download"}</button></p>`;
+      <button class="link" type="button" id="ob-change"${isArmed("change") ? " data-armed" : ""}>${isArmed("change") ? "Click again to stop the download and choose again" : "Change what to download"}</button></p>`;
 }
 
 function renderSetup() {
@@ -645,7 +676,8 @@ function renderSetup() {
   if ($("ob-retry")) $("ob-retry").onclick = () => api("/api/setup/retry", { method: "POST", body: "{}" }).then(loadStatus);
   if ($("ob-change")) {
     $("ob-change").onclick = () => {
-      if (isArmed("change")) { armedKey = ""; changeSetup(); } else arm("change", () => { setupSig = ""; renderSetup(); });
+      if (isArmed("change")) { leaveConfirm(); changeSetup(); }
+      else arm("change", "Click again to stop the download and choose again", () => { setupSig = ""; renderSetup(); });
     };
   }
   if ($("ob-search")) $("ob-search").onclick = () => { showReader($("ob-search")); els.search.focus(); };
@@ -718,7 +750,7 @@ function renderLibrary() {
       html += `${job?.status === "error" ? `<p class="error">${esc(job.error)}</p>` : ""}
         <p class="meta">${sizeText(p.gb)} download, ${timeText((p.gb * 1e9) / TYPICAL_SPEED)} on typical home internet. Needs
           ${p.disk_gb} GB free while it installs; this computer has ${s.disk_free_gb} GB.${lib ? " Your current library keeps working until the new one is ready, then the new one replaces it." : ""}</p>
-        <button class="${lib ? "ghost" : "primary"}" type="button" id="lib-pack-${esc(p.id)}" data-pack="${esc(p.id)}"${fits && !otherBusy ? "" : " disabled"}>
+        <button class="${lib ? "ghost" : "primary"}" type="button" id="lib-pack-${esc(p.id)}" data-pack="${esc(p.id)}"${isArmed(`switch:${p.id}`) ? " data-armed" : ""}${fits && !otherBusy ? "" : " disabled"}>
           ${isArmed(`switch:${p.id}`) ? "Click again to download it" : `${lib ? "Switch to" : "Download"} ${esc(p.name)} (${sizeText(p.gb)})`}</button>`;
     }
   }
@@ -736,8 +768,8 @@ function renderLibrary() {
   for (const b of $("library-body").querySelectorAll("button[data-pack]")) {
     const key = `switch:${b.dataset.pack}`;
     b.onclick = () => {
-      if (!state.library || isArmed(key)) { armedKey = ""; startLibraryDownload(b.dataset.pack); }
-      else arm(key, () => { librarySig = ""; renderLibrary(); });
+      if (!state.library || isArmed(key)) { leaveConfirm(); startLibraryDownload(b.dataset.pack); }
+      else arm(key, "Click again to download it", () => { librarySig = ""; renderLibrary(); });
     };
   }
   refocus(focused, $("close-library"));  // a button that a download or a move replaced: the nearest one that remains
