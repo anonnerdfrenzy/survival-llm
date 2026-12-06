@@ -344,7 +344,11 @@ function modelRows(container, { onlyFitting = false } = {}) {
       container.appendChild(row);
     }
   }
-  if (focusedKey) container.querySelector(`.model-row[data-key="${CSS.escape(focusedKey)}"] button`)?.focus();
+  // The focused row's button can be gone now (Download, once its row shows the progress bar) or switched off. Focus
+  // then goes to the window's Close button, a named place, so that it never drops to the page.
+  if (focusedKey) {
+    (container.querySelector(`.model-row[data-key="${CSS.escape(focusedKey)}"] button:not(:disabled)`) || $("close-models")).focus();
+  }
 }
 
 function renderModels() {
@@ -677,6 +681,7 @@ function renderSetup() {
   setupSig = html;
   const focused = document.activeElement;
   const focusedId = focused?.id, focusedRadio = focused?.name?.startsWith("ob-") ? [focused.name, focused.value] : null;
+  const pressedHere = !!focusedId && els.setup.contains(focused);
   els.setup.innerHTML = html;
   for (const r of els.setup.querySelectorAll('input[name="ob-pack"]')) r.onchange = () => { choice.pack = r.value; renderSetup(); };
   for (const r of els.setup.querySelectorAll('input[name="ob-model"]')) r.onchange = () => { choice.model = r.value; renderSetup(); };
@@ -693,6 +698,9 @@ function renderSetup() {
   if ($("start-ollama")) $("start-ollama").onclick = () => api("/api/start-ollama", { method: "POST", body: "{}" }).then(loadStatus);
   if ($("ob-where")) $("ob-where").onclick = () => moveLibrary();
   if (focusedId && $(focusedId)) $(focusedId).focus();
+  // The focused button is gone ("Try now", "Try again" or "Start it again", once the download or the engine starts):
+  // focus goes to "Change what to download", or to the first control of the screen, so it never drops to the page.
+  else if (pressedHere) ($("ob-change") || els.setup.querySelector("input:not(:disabled), button:not(:disabled)"))?.focus();
   else if (focusedRadio) els.setup.querySelector(`input[name="${focusedRadio[0]}"][value="${CSS.escape(focusedRadio[1])}"]`)?.focus();
 }
 
