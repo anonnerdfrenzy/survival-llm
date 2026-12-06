@@ -1290,6 +1290,21 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || els.reader.hidden || document.querySelector("dialog[open]")) return;
   if (els.reader.contains(e.target) || (narrow() && e.target === document.body)) hideReader();
 });
+// While the reader covers the page, Tab goes round inside it. In the app window there is nothing past the reader's
+// last stop, so without this one press of Tab leaves focus on nothing, with no outline anywhere.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Tab" || e.altKey || e.metaKey || e.ctrlKey || els.reader.hidden || !narrow()) return;
+  if (document.querySelector("dialog[open]")) return;
+  const stops = [...els.reader.querySelectorAll('a[href], button, input, select, summary, [tabindex="0"]')]
+    .filter((el) => !el.disabled && el.getClientRects().length);
+  if (!stops.length) return;
+  const here = document.activeElement, end = stops[e.shiftKey ? 0 : stops.length - 1];
+  // Only the two ends need help (and focus that is already on nothing); between them the usual order is right.
+  if (here === end || here === document.body) {
+    e.preventDefault();
+    stops[e.shiftKey ? stops.length - 1 : 0].focus();
+  }
+});
 $("new-chat").onclick = () => { newChat(); els.input.focus(); };
 $("model-btn").onclick = openModels;
 $("close-models").onclick = () => els.dialog.close();
