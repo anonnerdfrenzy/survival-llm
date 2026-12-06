@@ -75,8 +75,8 @@ check("the status line can take focus", 'tabindex="-1"' in tag(html, "status"), 
 
 # ---- focus is always visible in the reader (WCAG 2.4.7) ----
 # The article title takes focus when an article opens, and the scrolling text is a Tab stop so the arrow keys can
-# scroll it. Both must show the app's focus outline. Text boxes have their own focus style and are not checked here.
-OUTLINE = r"outline\s*:\s*2px solid var\(--accent\)"
+# scroll it. Both must show the app's focus outline.
+OUTLINE = r"outline\s*:\s*2px solid var\(--focus\)"
 reader_rules = [(sel, body) for sel, body in rules(css) if ".reader" in sel or ".doc-head" in sel]
 hidden = [sel for sel, body in reader_rules if re.search(r"outline\s*:\s*(none|0)\b", body)]
 check("no rule removes a focus outline in the reader", not hidden, "; ".join(hidden))
@@ -84,6 +84,15 @@ for what, part in (("the article title", ".doc-head h2:focus-visible"), ("the re
     check(f"{what} shows the focus outline",
           any(part in [s.strip() for s in sel.split(",")] and re.search(OUTLINE, body) for sel, body in rules(css)),
           f"no {part} rule with the outline")
+# Every kind of control takes the app's outline. One left out gets the system's own focus ring, in a color the app
+# does not choose; and a rule that removes an outline leaves that control with no visible focus.
+focus_rule = [sel for sel, body in rules(css) if re.search(OUTLINE, body)]
+covered = {s.strip() for sel in focus_rule for s in sel.split(",")}
+for kind in ("a", "button", "select", "summary", "input", "textarea", "[tabindex]"):
+    check(f"{kind} shows the app's focus outline", f"{kind}:focus-visible" in covered, f"no {kind}:focus-visible rule with the outline")
+removed = [sel for sel, body in rules(css) if re.search(r"outline\s*:\s*(none|0)\b", body)]
+check("no rule removes a focus outline", not removed, "; ".join(removed))
+check("the focus outline's color is one variable", bool(re.search(r"--focus\s*:", css)), "no --focus variable")
 check("the reader's scrolling text is a Tab stop", 'tabindex="0"' in tag(html, "reader-body"), tag(html, "reader-body"))
 check("that Tab stop has a role and a name for a screen reader",
       "role=" in tag(html, "reader-body") and "aria-label=" in tag(html, "reader-body"), tag(html, "reader-body"))
