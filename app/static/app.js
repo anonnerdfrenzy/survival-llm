@@ -16,7 +16,8 @@ let pollTimer = null;
 let readerRequest = 0;     // ignore stale article loads
 let lastFocus = null;      // where focus returns when the reader closes
 let restarting = false;    // an update is installing; the app will restart
-const narrow = () => window.matchMedia("(max-width: 820px)").matches;
+const narrowWindow = window.matchMedia("(max-width: 820px)");
+const narrow = () => narrowWindow.matches;
 
 class StaleTab extends Error {}
 
@@ -35,7 +36,13 @@ const profile = document.querySelector('meta[name="profile"]')?.content || "";
 const stored = (key) => (profile && !profile.startsWith("{{") ? `${profile}:${key}` : key);
 function remember(key, value) { try { localStorage.setItem(stored(key), value); } catch { /* private window */ } }
 function recall(key) { try { return localStorage.getItem(stored(key)); } catch { return null; } }
-function announce(text) { els.announce.textContent = ""; setTimeout(() => { els.announce.textContent = text; }, 50); }
+// Says text through a screen reader without moving focus. An open window makes the rest of the page inert, and a
+// screen reader does not speak a change out there, so each window has its own region and the open one is used.
+function announce(text) {
+  const region = document.querySelector("dialog[open] .announce") || els.announce;
+  region.textContent = "";
+  setTimeout(() => { region.textContent = text; }, 50);
+}
 
 // Server-sent events from a POST response body (": tick" heartbeat lines are ignored).
 async function* events(resp) {
@@ -150,8 +157,70 @@ function schedulePoll() {
   pollTimer = setTimeout(loadStatus, quick ? 1500 : isReady() ? 15000 : 6000);
 }
 
+// Brings box up to date with new content (html, or a fragment) without taking out the control that has focus. A
+// control that is taken out loses focus, and focusing its replacement makes a screen reader read it out again: on
+// every status check while a download runs. So the elements on the way down to the focused control stay, brought up
+// to date in place, and everything around them is replaced. When the focused control is gone from the new content,
+// the whole box is replaced, and the caller moves focus to a named place.
+function patch(box, content) {
+  const next = typeof content === "string"
+    ? Object.assign(document.createElement("template"), { innerHTML: content }).content : content;
+  if (!keepFocused(box, next, document.activeElement)) box.replaceChildren(...next.childNodes);
+}
+// What names a control across redraws: its id, its row key, or a radio button's name and value.
+const keyOf = (el) => el.id || el.dataset?.key || (el.name ? `${el.name}=${el.value}` : "");
+function keepFocused(live, next, active) {
+  const holder = [...live.children].find((el) => el.contains(active));
+  if (!holder) return false;
+  // Its counterpart in next: by its own key, else the one that holds the focused control's key (a line added above
+  // must not shift the match), else the same place among elements of its kind.
+  const key = keyOf(holder), inner = keyOf(active), kids = [...next.children];
+  const holds = (el, k) => [el, ...el.querySelectorAll("*")].some((d) => keyOf(d) === k);
+  const sameTag = (list) => list.filter((el) => el.tagName === holder.tagName);
+  const twin = key ? kids.find((el) => keyOf(el) === key)
+    : inner ? kids.find((el) => holds(el, inner))
+      : sameTag(kids)[sameTag([...live.children]).indexOf(holder)];
+  if (!twin || twin.tagName !== holder.tagName) return false;
+  if (holder === active) {
+    if (holder.innerHTML !== twin.innerHTML) holder.innerHTML = twin.innerHTML;
+  } else if (!keepFocused(holder, twin, active)) {
+    return false;
+  }
+  for (const a of [...holder.attributes]) if (!twin.hasAttribute(a.name)) holder.removeAttribute(a.name);
+  for (const a of twin.attributes) if (holder.getAttribute(a.name) !== a.value) holder.setAttribute(a.name, a.value);
+  for (const on of ["onclick", "onchange", "ontoggle"]) holder[on] = twin[on];  // modelRows sets them before patch
+  const nodes = [...next.childNodes], at = nodes.indexOf(twin);
+  for (const n of [...live.childNodes]) if (n !== holder) n.remove();
+  holder.before(...nodes.slice(0, at));
+  holder.after(...nodes.slice(at + 1));
+  return true;
+}
+// True when focus was in box before a patch and is not on a usable control in it now.
+const lostFrom = (box) => !box.contains(document.activeElement) || document.activeElement.disabled;
+// Patches html into box and binds its controls. An unchanged box is left alone. When the focused control is gone
+// or switched off, focus goes to fallback, a named place, so that it never drops to the page. fallback runs after
+// the patch, so it can name a control the new html made. To force a redraw, delete box.dataset.sig.
+function redraw(box, html, fallback, bind) {
+  if (box.dataset.sig === html) return;
+  box.dataset.sig = html;
+  const hadFocus = box.contains(document.activeElement);
+  patch(box, html);
+  bind?.();
+  if (hadFocus && lostFrom(box)) fallback()?.focus();
+}
+const firstControl = (box) => box.querySelector("input:not(:disabled), button:not(:disabled)");
+// The named place for focus when the control that was pressed goes away: the question box, or the setup screen while
+// there is no question box yet.
+function focusQuestion() {
+  if (els.input.offsetParent) els.input.focus();
+  else firstControl(els.setup)?.focus();
+}
+// True when focus is on nothing, or still on el. Only then is it right to move it: the person hasn't gone elsewhere.
+const focusLost = (el) => !document.activeElement || document.activeElement === document.body || document.activeElement === el;
+
 function setStatus(kind, html) {
-  els.status.innerHTML = `<span class="dot ${kind}"></span>${html}`;
+  // When its button is gone ("Start it", once the engine starts), focus goes to the line that replaced it.
+  redraw(els.status, `<span class="dot ${kind}"></span>${html}`, () => els.status);
 }
 
 function renderStatus() {
@@ -179,12 +248,12 @@ function showModel() {
   const entry = state?.catalog.find((c) => c.model === currentModel && c.installed);
   els.modelName.textContent = nameOf(currentModel);
   els.using.hidden = !currentModel;
-  if (currentModel) {
-    els.using.innerHTML = `Answering with <strong>${esc(nameOf(currentModel))}</strong>`
-      + (entry ? ` by ${esc(entry.maker)}. ${esc(entry.blurb)}` : ".")
-      + ` <button class="ghost" type="button" id="change-model">Change model</button>`;
-    $("change-model").onclick = openModels;
-  }
+  if (!currentModel) return;
+  const html = `Answering with <strong>${esc(nameOf(currentModel))}</strong>`
+    + (entry ? ` by ${esc(entry.maker)}. ${esc(entry.blurb)}` : ".")
+    + ` <button class="ghost" type="button" id="change-model">Change model</button>`;
+  // After a model switch, focus is back on Change model, which this replaces.
+  redraw(els.using, html, () => $("change-model"), () => { $("change-model").onclick = openModels; });
 }
 
 function warm(model) {
@@ -192,19 +261,62 @@ function warm(model) {
 }
 
 // A second click confirms. (A browser confirm box looks out of place in the app window: "127.0.0.1 says".)
+// The question stays on the button until the person answers it or leaves it. No timer takes it away: someone who
+// reads slowly, or uses a screen reader, needs longer than a few seconds. One question waits at a time.
+// The question is written on the button itself, so this is only for a button that no redraw replaces or rewrites.
+// A button on a screen that redraws uses arm.
+let leave = null;  // puts the waiting button back to its own label
+function leaveConfirm() {
+  const back = leave;
+  leave = null;
+  back?.();
+}
 function confirmClick(btn, prompt) {
-  if (!btn || btn.dataset.armed) return true;
+  if (btn.dataset.armed) { leaveConfirm(); return true; }
+  leaveConfirm();
   const original = btn.textContent;
   btn.dataset.armed = "1";
   btn.textContent = prompt;
-  setTimeout(() => { delete btn.dataset.armed; btn.textContent = original; }, 4000);
+  leave = () => {
+    delete btn.dataset.armed;
+    btn.textContent = original;
+  };
+  announce(prompt);
   return false;
 }
+// Leaving the question: Esc, or a click or a key press anywhere but on the waiting button. Focus is not watched: in
+// the Mac app window a mouse click does not move focus to a button, and where a click does move it, putting the label
+// back on mouse-down shifts the buttons beside it out from under the pointer. Tab away is caught when the key comes
+// up, on the control that focus moved to.
+const leaveIfElsewhere = (e) => { if (leave && !e.target.closest?.("[data-armed]")) leaveConfirm(); };
+const leaveOnKey = (e) => {
+  if (!leave) return;
+  // A modifier key, or a shortcut (a screenshot, a screen reader's own keys), is not the person going elsewhere.
+  if (["Shift", "Control", "Alt", "Meta"].includes(e.key) || e.metaKey || e.ctrlKey) return;
+  if (e.key !== "Escape") { leaveIfElsewhere(e); return; }
+  if (document.querySelector("[data-armed]")) {  // this Esc answers "no"; it doesn't also close the window the button is in
+    e.preventDefault();
+    e.stopPropagation();
+  }  // else a redraw already took the waiting button away, and Esc does what it normally does
+  leaveConfirm();
+};
+// The second click has to be a choice. The second half of a double-click, and an Enter or Space key held down until
+// it repeats, would answer the question before the person has read it, so neither counts as the second click.
+const tooSoon = (e) => {
+  if (!e.target.closest?.("[data-armed]")) return;
+  if (e.type === "click" ? e.detail < 2 : !(e.repeat && (e.key === "Enter" || e.key === " "))) return;
+  e.preventDefault();
+  e.stopPropagation();
+};
+document.addEventListener("click", tooSoon, true);
+document.addEventListener("keydown", tooSoon, true);
+document.addEventListener("click", leaveIfElsewhere, true);
+document.addEventListener("keydown", leaveOnKey, true);
+document.addEventListener("keyup", leaveOnKey, true);
 
-function selectModel(model, btn = null) {
+function selectModel(model) {
   if (model === currentModel) { els.dialog.close(); return; }
   const chatting = els.messages.querySelector(".msg.user");
-  if (chatting && !confirmClick(btn, "Starts a new chat: click again")) return;
   currentModel = model;
   remember("model", model);
   warm(model);
@@ -215,14 +327,24 @@ function selectModel(model, btn = null) {
   announce(`Now using ${nameOf(model)}.`);
 }
 
+// "Use this" in the models window. A switch in the middle of a chat starts a new chat, so it asks first. The list
+// redraws on each status check while a download runs, so the question is kept with arm, not on the button itself.
+const USE_QUESTION = "Starts a new chat: click again";
+const useLabel = (model, current) => (current ? "In use" : isArmed(`use:${model}`) ? USE_QUESTION : "Use this");
+function useModel(model) {
+  const key = `use:${model}`;
+  if (!els.messages.querySelector(".msg.user") || isArmed(key)) { leaveConfirm(); selectModel(model); }
+  else arm(key, USE_QUESTION, renderModels);
+}
+
 // One row per catalog model (download / use), plus any other installed models.
 function modelRows(container, { onlyFitting = false } = {}) {
   const sig = JSON.stringify([state.catalog, state.downloads, state.models, state.machine, state.disk_free_gb,
-    currentModel, onlyFitting]);
+    currentModel, onlyFitting, armedKey]);
   if (container.dataset.sig === sig) return;  // unchanged: keep the buttons a click or keyboard focus is on
   container.dataset.sig = sig;
-  const focusedKey = document.activeElement?.closest?.(".model-row")?.dataset.key;
-  container.innerHTML = "";
+  const hadFocus = container.contains(document.activeElement);
+  const next = document.createDocumentFragment();
   const rows = state.catalog.filter((c) => !onlyFitting || (c.fits && c.fits_disk) || c.installed);
   for (const c of rows) {
     const current = c.installed && c.model === currentModel;
@@ -241,13 +363,15 @@ function modelRows(container, { onlyFitting = false } = {}) {
       </div><div class="mr-action"></div>`;
     const action = row.querySelector(".mr-action");
     const button = (label, cls, onclick, disabled = false) => {
-      const b = document.createElement("button");
+      const b = document.createElement("button"), asking = label === USE_QUESTION;
       b.type = "button"; b.className = cls; b.textContent = label; b.disabled = disabled; b.onclick = onclick;
-      b.setAttribute("aria-label", `${label}: ${c.name}`);
+      // While it asks, the question is the whole spoken name: the model's name after it would bury the question.
+      b.setAttribute("aria-label", asking ? label : `${label}: ${c.name}`);
+      if (asking) b.dataset.armed = "1";
       action.appendChild(b);
     };
     if (c.installed) {
-      button(current ? "In use" : "Use this", current ? "ghost" : "primary", (e) => selectModel(c.model, e.currentTarget), current);
+      button(useLabel(c.model, current), current ? "ghost" : "primary", () => useModel(c.model), current);
     } else if (job && ["starting", "downloading"].includes(job.status)) {
       const pct = job.total ? Math.round((job.completed / job.total) * 100) : 0;
       action.innerHTML = `<progress max="100" value="${pct}" aria-label="Downloading ${esc(c.name)}"></progress>
@@ -263,25 +387,28 @@ function modelRows(container, { onlyFitting = false } = {}) {
     } else {
       action.innerHTML = `<p class="meta">Too big for this computer</p>`;
     }
-    container.appendChild(row);
+    next.appendChild(row);
   }
   const others = state.models.filter((m) => !state.catalog.some((c) => c.installed && c.model === m.model));
   if (others.length && !onlyFitting) {
-    container.insertAdjacentHTML("beforeend", `<div class="group-title">Other models on this computer</div>`);
+    next.appendChild(Object.assign(document.createElement("div"), { className: "group-title", textContent: "Other models on this computer" }));
     for (const m of others) {
-      const current = m.model === currentModel;
+      const current = m.model === currentModel, label = useLabel(m.model, current);
       const row = document.createElement("div");
       row.className = "model-row" + (current ? " current" : "");
       row.dataset.key = m.model;
       row.innerHTML = `<div class="mr-main"><div class="mr-title">${esc(m.name)}
         ${current ? '<span class="badge inuse">In use</span>' : ""}</div>
         <div class="mr-meta">${m.tested ? "Another copy of a model listed above." : "Not tested with Survival LLM; answers may be worse."}</div></div>
-        <div class="mr-action"><button type="button" class="ghost" ${current ? "disabled" : ""}>${current ? "In use" : "Use this"}</button></div>`;
-      row.querySelector("button").onclick = (e) => selectModel(m.model, e.currentTarget);
-      container.appendChild(row);
+        <div class="mr-action"><button type="button" class="ghost"${label === USE_QUESTION ? " data-armed" : ""}${current ? " disabled" : ""}>${label}</button></div>`;
+      row.querySelector("button").onclick = () => useModel(m.model);
+      next.appendChild(row);
     }
   }
-  if (focusedKey) container.querySelector(`.model-row[data-key="${CSS.escape(focusedKey)}"] button`)?.focus();
+  patch(container, next);
+  // The focused row's button can be gone now (Download, once its row shows the progress bar) or switched off. Focus
+  // then goes to the window's Close button, a named place, so that it never drops to the page.
+  if (hadFocus && lostFrom(container)) $("close-models").focus();
 }
 
 function renderModels() {
@@ -339,14 +466,17 @@ const speedText = (bytesPerSecond) => {  // in megabits a second (Mb/s), like in
   const mbits = (bytesPerSecond * 8) / 1e6;
   return `${mbits >= 10 ? Math.round(mbits) : mbits.toFixed(1)} Mb/s`;
 };
-let doneJobs = new Set(), setupSig = "", sawSetup = false;
-let armedKey = "", armedUntil = 0;  // a button waiting for its second click, kept while the screen redraws
-const isArmed = (key) => armedKey === key && Date.now() < armedUntil;
-function arm(key, redraw) {
+let doneJobs = new Set(), sawSetup = false;
+// A button waiting for its second click on a screen that redraws: the redraw writes the question as its label (and
+// marks it data-armed), so the question stays through every status check. confirmClick's rules for leaving apply.
+let armedKey = "";
+const isArmed = (key) => armedKey === key;
+function arm(key, question, redraw) {
+  leaveConfirm();
   armedKey = key;
-  armedUntil = Date.now() + 5000;
   redraw();
-  setTimeout(redraw, 5100);  // back to its own label
+  leave = () => { armedKey = ""; redraw(); };  // back to its own label
+  announce(question);
 }
 let packNames = {};                         // pack id -> what the setup screen showed for it
 let choice = { pack: null, model: null };   // what is picked on the setup screen
@@ -562,7 +692,7 @@ function progressView(s) {
     ${tip}
     <p class="meta ob-foot">Leave Survival LLM open, with the computer plugged in if you can. If the internet drops or the
       computer sleeps, it carries on by itself; if you quit, it picks up where it left off the next time you open it.
-      <button class="link" type="button" id="ob-change">${isArmed("change") ? "Click again to stop the download and choose again" : "Change what to download"}</button></p>`;
+      <button class="link" type="button" id="ob-change"${isArmed("change") ? " data-armed" : ""}>${isArmed("change") ? "Click again to stop the download and choose again" : "Change what to download"}</button></p>`;
 }
 
 function renderSetup() {
@@ -601,15 +731,17 @@ function renderSetup() {
       announce("Setup is done. Survival LLM now works without internet.");
       sawSetup = false;
     }
-    setupSig = ""; els.setup.innerHTML = "";
+    const focusInside = els.setup.contains(document.activeElement);
+    delete els.setup.dataset.sig; els.setup.innerHTML = "";
+    if (focusInside) focusQuestion();  // setup finished with focus on its screen, which is gone
     return;
   }
-  const html = s.setup ? progressView(s) : chooseView(s);
-  if (html === setupSig) return;  // rebuilding an unchanged screen would knock keyboard focus off its buttons
-  setupSig = html;
-  const focused = document.activeElement;
-  const focusedId = focused?.id, focusedRadio = focused?.name?.startsWith("ob-") ? [focused.name, focused.value] : null;
-  els.setup.innerHTML = html;
+  // The focused button can be gone ("Try now", "Try again" or "Start it again", once the download or the engine
+  // starts): focus then goes to "Change what to download", or to the first control of the screen.
+  redraw(els.setup, s.setup ? progressView(s) : chooseView(s), () => $("ob-change") || firstControl(els.setup), bindSetup);
+}
+
+function bindSetup() {
   for (const r of els.setup.querySelectorAll('input[name="ob-pack"]')) r.onchange = () => { choice.pack = r.value; renderSetup(); };
   for (const r of els.setup.querySelectorAll('input[name="ob-model"]')) r.onchange = () => { choice.model = r.value; renderSetup(); };
   if ($("ob-start")) $("ob-start").onclick = startSetup;
@@ -617,42 +749,49 @@ function renderSetup() {
   if ($("ob-retry")) $("ob-retry").onclick = () => api("/api/setup/retry", { method: "POST", body: "{}" }).then(loadStatus);
   if ($("ob-change")) {
     $("ob-change").onclick = () => {
-      if (isArmed("change")) { armedKey = ""; changeSetup(); } else arm("change", () => { setupSig = ""; renderSetup(); });
+      if (isArmed("change")) { leaveConfirm(); changeSetup(); }
+      else arm("change", "Click again to stop the download and choose again", () => { delete els.setup.dataset.sig; renderSetup(); });
     };
   }
   if ($("ob-search")) $("ob-search").onclick = () => { showReader($("ob-search")); els.search.focus(); };
   if ($("start-ollama")) $("start-ollama").onclick = () => api("/api/start-ollama", { method: "POST", body: "{}" }).then(loadStatus);
   if ($("ob-where")) $("ob-where").onclick = () => moveLibrary();
-  if (focusedId && $(focusedId)) $(focusedId).focus();
-  else if (focusedRadio) els.setup.querySelector(`input[name="${focusedRadio[0]}"][value="${CSS.escape(focusedRadio[1])}"]`)?.focus();
 }
 
 async function startSetup(e) {
-  e.currentTarget.disabled = true;
+  const btn = e.currentTarget, focused = document.activeElement === btn;  // read now: a disabled button can't keep focus
+  btn.disabled = true;
   const body = { pack: needs.library ? choice.pack : null, model: needs.ai ? choice.model : null };
+  let started = false;
   try {
     const resp = await api("/api/setup", { method: "POST", body: JSON.stringify(body) });
-    if (!resp.ok) announce((await resp.json().catch(() => ({}))).error || "Couldn't start the download.");
+    started = resp.ok;
+    if (!started) announce((await resp.json().catch(() => ({}))).error || "Couldn't start the download.");
     else announce("Downloading. This page shows how far along it is.");
   } catch { /* the status poll shows any problem */ }
-  loadStatus();
+  await loadStatus();
+  // The progress screen replaced the Download button: focus its one button. If the download didn't start, the same
+  // Download button is still on the page, so it works again and takes focus back.
+  if (!started && btn.isConnected) btn.disabled = false;
+  if (focused && focusLost(btn)) ($("ob-change") || $("ob-start"))?.focus();
 }
 
 async function changeSetup() {
   try { await api("/api/setup/cancel", { method: "POST", body: "{}" }); } catch { /* shown via status */ }
-  setupSig = "";
-  loadStatus();
+  delete els.setup.dataset.sig;
+  await loadStatus();
+  if (focusLost(null)) focusQuestion();  // the progress screen and its button are gone: the first choice on the setup screen
 }
 
 // ---------- the Library window: which pack is installed, the other one, and where it's kept (#4, #9) ----------
 const libraryDialog = $("library-dialog");
-let librarySig = "", libraryNote = null;  // libraryNote: {text, error} about the last move
+let libraryNote = null;  // libraryNote: {text, error} about the last move
 const packName = (id) => packNames[id]?.name || { lite: "Essentials", full: "Everything" }[id] || id;
 
 function openLibrary(keepNote = false) {
   if (!state) return;
   if (keepNote !== true) libraryNote = null;
-  librarySig = "";
+  delete $("library-body").dataset.sig;
   renderLibrary();
   if (!libraryDialog.open) libraryDialog.showModal();
 }
@@ -685,7 +824,7 @@ function renderLibrary() {
       html += `${job?.status === "error" ? `<p class="error">${esc(job.error)}</p>` : ""}
         <p class="meta">${sizeText(p.gb)} download, ${timeText((p.gb * 1e9) / TYPICAL_SPEED)} on typical home internet. Needs
           ${p.disk_gb} GB free while it installs; this computer has ${s.disk_free_gb} GB.${lib ? " Your current library keeps working until the new one is ready, then the new one replaces it." : ""}</p>
-        <button class="${lib ? "ghost" : "primary"}" type="button" data-pack="${esc(p.id)}"${fits && !otherBusy ? "" : " disabled"}>
+        <button class="${lib ? "ghost" : "primary"}" type="button" id="lib-pack-${esc(p.id)}" data-pack="${esc(p.id)}"${isArmed(`switch:${p.id}`) ? " data-armed" : ""}${fits && !otherBusy ? "" : " disabled"}>
           ${isArmed(`switch:${p.id}`) ? "Click again to download it" : `${lib ? "Switch to" : "Download"} ${esc(p.name)} (${sizeText(p.gb)})`}</button>`;
     }
   }
@@ -694,20 +833,20 @@ function renderLibrary() {
       : s.packs_error === "unavailable" ? "The list of libraries isn't available right now. It checks again every minute."
       : "Getting the list of libraries…"}</p>`;
   }
-  if (html === librarySig) return;  // rebuilding an unchanged window would knock keyboard focus off its buttons
-  librarySig = html;
-  const focusedId = document.activeElement?.id;
-  $("library-body").innerHTML = html;
+  // A button that a download or a move replaced: focus goes to the nearest one that remains.
+  redraw($("library-body"), html, () => $("close-library"), bindLibrary);
+}
+
+function bindLibrary() {
   if ($("lib-show")) $("lib-show").onclick = () => api("/api/library/open", { method: "POST", body: "{}" }).catch(() => {});
   if ($("lib-move")) $("lib-move").onclick = () => moveLibrary();
   for (const b of $("library-body").querySelectorAll("button[data-pack]")) {
     const key = `switch:${b.dataset.pack}`;
     b.onclick = () => {
-      if (!state.library || isArmed(key)) { armedKey = ""; startLibraryDownload(b.dataset.pack); }
-      else arm(key, () => { librarySig = ""; renderLibrary(); });
+      if (!state.library || isArmed(key)) { leaveConfirm(); startLibraryDownload(b.dataset.pack); }
+      else arm(key, "Click again to download it", () => { delete $("library-body").dataset.sig; renderLibrary(); });
     };
   }
-  if (focusedId && $(focusedId)) $(focusedId).focus();
 }
 
 function renderReaderLibrary() {
@@ -742,7 +881,8 @@ async function moveLibrary() {
     else if (out.existing) libraryNote = { text: "That folder already had a library, so Survival LLM uses it now." };
     else if (out.same) libraryNote = { text: "The library is already there." };
   } catch { return; }
-  librarySig = setupSig = "";
+  delete $("library-body").dataset.sig;
+  delete els.setup.dataset.sig;
   await loadStatus();
   if (libraryNote) { announce(libraryNote.text); if (!libraryDialog.open && libraryNote.error) openLibrary(true); }
 }
@@ -755,10 +895,12 @@ els.status.addEventListener("click", (e) => {
 });
 
 // ---------- chat ----------
-function addMessage(role, html) {
+// who: the speaker's name. Only the look of a message shows who wrote it, so a screen reader gets it as a heading
+// before the message; a heading also lets the person jump from one message to the next.
+function addMessage(role, who, html) {
   const div = document.createElement("div");
   div.className = "msg " + role;
-  div.innerHTML = html;
+  div.innerHTML = `<h2 class="sr-only">${esc(who)}</h2>` + html;
   els.messages.appendChild(div);
   return div;
 }
@@ -806,8 +948,8 @@ async function ask(text) {
   const model = currentModel;
   const firstLoad = !isLoaded(model);
   els.welcome.hidden = true;
-  addMessage("user", `<div class="bubble">${esc(text)}</div>`);
-  const msg = addMessage("assistant", `<details class="how" open><summary>Working on it…</summary><div class="activity"></div></details>
+  addMessage("user", "You asked:", `<div class="bubble">${esc(text)}</div>`);
+  const msg = addMessage("assistant", `Answer from ${nameOf(model)}:`, `<details class="how" open><summary>Working on it…</summary><div class="activity"></div></details>
     <div class="answer cursor"></div><div class="remembered"></div>
     <div class="answer-foot"><div class="meta"></div><button type="button" class="link reasoning-btn" aria-expanded="false">Show reasoning</button></div>
     <div class="reasoning" hidden><div class="reasoning-head"></div><div class="reasoning-note"></div><div class="reasoning-body"></div></div>
@@ -964,7 +1106,7 @@ async function ask(text) {
           more.type = "button";
           more.className = "ghost keep-going";
           more.textContent = "Keep going";
-          more.onclick = () => { if (busy) return; more.remove(); ask("Please continue exactly where you stopped."); };
+          more.onclick = () => { if (busy) return; more.remove(); focusQuestion(); ask("Please continue exactly where you stopped."); };
           reasoning.after(more);
         }
         announce(`Answer ready from ${nameOf(model)}.`);
@@ -1067,7 +1209,10 @@ function showRemembered(el, ev) {
   undo.type = "button";
   undo.className = "link";
   undo.textContent = "Undo";
+  const see = seeMemoryButton();
   undo.onclick = async () => {
+    const focused = document.activeElement === undo;  // read now: a disabled button can't keep focus
+    const moveTo = (el) => { if (focused && focusLost(undo)) el.focus(); };
     undo.disabled = true;
     try {
       const resp = await api("/api/memory/undo", { method: "POST", body: JSON.stringify(ev) });
@@ -1076,29 +1221,47 @@ function showRemembered(el, ev) {
                            delete: `Undone: it remembers “${ev.old}” again` }[ev.action];
       undo.remove();
       sep.remove();
+      moveTo(see);  // Undo is gone: the button next to it
     } catch (err) {
       if (!(err instanceof StaleTab)) {
         text.textContent = `${said[ev.action]}. Couldn't undo it here, maybe because the note was edited since; change it in Memory.`;
         undo.remove();
         sep.remove();
-      } else undo.disabled = false;
+        moveTo(see);
+      } else { undo.disabled = false; moveTo(undo); }
     }
   };
-  row.append(text, sep, undo, " · ", seeMemoryButton());
+  row.append(text, sep, undo, " · ", see);
   el.appendChild(row);
   return text.textContent;
 }
 
 // ---------- reader ----------
+// In a narrow window (820 px or less) the reader covers the whole page. The header and the chat under it are then
+// switched off (inert), so Tab stays in the reader and can't land on a control that is covered.
+const underReader = [document.querySelector("header.top"), document.querySelector("section.chat")];
+function coverPage() {
+  const covered = !els.reader.hidden && narrow();
+  const focusUnder = underReader.some((el) => el.contains(document.activeElement));
+  for (const el of underReader) el.inert = covered;
+  if (covered && focusUnder) els.search.focus();  // focus was on a control that is now covered
+}
+narrowWindow.addEventListener("change", coverPage);  // the window got narrower or wider
+
 function showReader(opener) {
   if (opener) lastFocus = opener;
   els.reader.hidden = false;
   els.layout.classList.add("with-reader");
+  coverPage();
 }
 function hideReader() {
+  const focusInside = els.reader.contains(document.activeElement) || focusLost(null);
   els.reader.hidden = true;
   els.layout.classList.remove("with-reader");
-  if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
+  coverPage();  // the page works again, before focus goes back to it
+  // After a search, the reader's own search box counts as what opened it, and it is hidden now.
+  if (lastFocus && document.contains(lastFocus) && !els.reader.contains(lastFocus)) lastFocus.focus();
+  else if (focusInside) focusQuestion();  // what opened the reader is gone
 }
 
 async function openArticle(id, how = "This matched the search", opener = null) {
@@ -1166,7 +1329,8 @@ els.input.onkeydown = (e) => {
   if (!busy) els.composer.requestSubmit();  // Enter never stops an answer; only the Stop button does
 };
 els.input.oninput = autosize;
-for (const b of document.querySelectorAll(".example")) b.onclick = () => ask(b.textContent);
+// The examples go away with the first question, so focus moves to the question box.
+for (const b of document.querySelectorAll(".example")) b.onclick = () => { ask(b.textContent); focusQuestion(); };
 els.length.value = recall("length") || "normal";
 els.reasoning.value = recall("reasoning") || "off";
 if (!els.reasoning.value) els.reasoning.value = "off";  // a value saved by a version with other choices
@@ -1183,7 +1347,27 @@ lengthNote();
 els.searchForm.onsubmit = (e) => { e.preventDefault(); if (els.search.value.trim()) searchLibrary(els.search.value.trim()); };
 els.libraryBtn.onclick = () => { showReader(els.libraryBtn); els.search.focus(); };
 $("close-reader").onclick = hideReader;
-els.reader.onkeydown = (e) => { if (e.key === "Escape") hideReader(); };
+// Esc closes the reader from inside it. While the reader covers the page, focus can also be on nothing (the page
+// itself), so Esc works from there too. A window open on top handles its own Esc.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || els.reader.hidden || document.querySelector("dialog[open]")) return;
+  if (els.reader.contains(e.target) || (narrow() && e.target === document.body)) hideReader();
+});
+// While the reader covers the page, Tab goes round inside it. In the app window there is nothing past the reader's
+// last stop, so without this one press of Tab leaves focus on nothing, with no outline anywhere.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Tab" || e.altKey || e.metaKey || e.ctrlKey || els.reader.hidden || !narrow()) return;
+  if (document.querySelector("dialog[open]")) return;
+  const stops = [...els.reader.querySelectorAll('a[href], button, input, select, summary, [tabindex="0"]')]
+    .filter((el) => !el.disabled && el.getClientRects().length);
+  if (!stops.length) return;
+  const here = document.activeElement, end = stops[e.shiftKey ? 0 : stops.length - 1];
+  // Only the two ends need help (and focus that is already on nothing); between them the usual order is right.
+  if (here === end || here === document.body) {
+    e.preventDefault();
+    stops[e.shiftKey ? stops.length - 1 : 0].focus();
+  }
+});
 $("new-chat").onclick = () => { newChat(); els.input.focus(); };
 $("model-btn").onclick = openModels;
 $("close-models").onclick = () => els.dialog.close();
@@ -1193,7 +1377,7 @@ const FILE_TYPES = [".pdf", ".docx", ".odt", ".epub", ".html", ".htm", ".txt", "
 const CANT_READ = "Survival LLM can't read this kind of file. It reads PDF, Word, EPUB, web pages and text files.";
 const filesDialog = $("files-dialog");
 let myFiles = null;        // last /api/myfiles
-let filesTimer = null, filesSig = "", filesChecks = 0, adding = 0;
+let filesTimer = null, filesChecks = 0, adding = 0;
 let fileNotes = [];        // what happened to the files just added or removed: {text, error}
 let addedNames = [];       // files added since the window opened, reported in one line
 let fileAsks = [];         // files whose name is taken, waiting for Replace it or Keep both: {file, name}
@@ -1204,7 +1388,6 @@ const trashName = () => (state?.machine.os === "Windows" ? "Recycle Bin" : "Tras
 function openFiles() {
   fileNotes = [];
   addedNames = [];
-  filesSig = "";
   if (!filesDialog.open) filesDialog.showModal();
   refreshFiles(true);
 }
@@ -1220,25 +1403,35 @@ async function refreshFiles(check = false) {
 
 function renderFiles() {
   const f = myFiles || { items: [] };
-  $("files-status").textContent = adding ? `Adding ${adding === 1 ? "a file" : `${adding} files`}…`
+  // The status line and the notes are read out when they change (aria-live). Writing the same text again could make
+  // a screen reader repeat it, so each is written only when it differs.
+  const status = adding ? `Adding ${adding === 1 ? "a file" : `${adding} files`}…`
     : f.busy && f.doing ? `Reading ${f.doing} (${f.done + 1} of ${f.total})… Big files take a minute or two.` : "";
+  if ($("files-status").textContent !== status) $("files-status").textContent = status;
   const added = addedNames.length > 3 ? `${addedNames.slice(0, 3).join(", ")} and ${addedNames.length - 3} more` : addedNames.join(", ");
-  $("files-notes").innerHTML = (added ? `<p class="meta">Added ${esc(added)}.</p>` : "")
-    + fileNotes.map((n) => `<p class="${n.error ? "error" : "meta"}">${esc(n.text)}</p>`).join("");
+  redraw($("files-notes"), (added ? `<p class="meta">Added ${esc(added)}.</p>` : "")
+    + fileNotes.map((n) => `<p class="${n.error ? "error" : "meta"}">${esc(n.text)}</p>`).join(""), () => null);
   $("files-ask").hidden = !fileAsks.length;
   if (fileAsks.length) $("files-ask-text").textContent = `You already have a file called “${fileAsks[0].name}”. Replace it with this one?`;
   $("files-folder").textContent = f.folder
     ? `They're kept in ${f.folder}. Files you put in that folder, or change there, are picked up on their own.` : "";
-  const sig = JSON.stringify(f.items);
-  if (sig === filesSig) return;  // rebuilding the list would undo a half-confirmed Remove
-  filesSig = sig;
-  $("files-list").innerHTML = f.items.length ? f.items.map((it) => `<li>
+  const list = $("files-list");
+  const at = [...list.querySelectorAll("button")].indexOf(document.activeElement);
+  // Every row's button looks the same, so its spoken name says which file it is for.
+  const removeButton = (name) => (isArmed(`remove:${name}`)
+    ? `<button class="ghost" type="button" data-name="${esc(name)}" aria-label="${esc(removeQuestion(name))}" data-armed>${removeQuestion()}</button>`
+    : `<button class="ghost" type="button" data-name="${esc(name)}" aria-label="Remove: ${esc(name)}">Remove</button>`);
+  const html = f.items.length ? f.items.map((it) => `<li data-key="${esc(it.name)}">
       <div class="f-main"><div class="f-title">${esc(it.title || it.name)}</div>
         <div class="meta">${it.title && it.title !== it.name ? `${esc(it.name)} · ` : ""}${it.status === "ready" ? "Ready: the AI searches it" : "The AI can't search this one"}</div>
         ${it.error ? `<div class="error">${esc(it.error)}</div>` : ""}</div>
-      <button class="ghost" type="button" data-name="${esc(it.name)}">Remove</button></li>`).join("")
+      ${removeButton(it.name)}</li>`).join("")
     : `<li class="empty meta">No files yet.</li>`;
-  for (const b of $("files-list").querySelectorAll("button[data-name]")) b.onclick = () => removeFile(b.dataset.name, b);
+  // A focused Remove button stays in place through a change to the list. When its file is gone, focus moves to the
+  // nearest file, or to Choose files when the list is empty.
+  const removes = () => [...list.querySelectorAll("button[data-name]")];
+  redraw(list, html, () => removes()[Math.min(at, removes().length - 1)] || $("choose-files"),
+    () => { for (const b of removes()) b.onclick = () => removeFile(b.dataset.name); });
 }
 
 async function sendFile(file, how = "") {  // how: "" (ask if the name is taken), "&keep=1" or "&replace=<name>"
@@ -1278,12 +1471,18 @@ async function addFiles(list, notes = []) {
 async function answerAsk(how) {
   const ask = fileAsks.shift();
   renderFiles();
+  if (!fileAsks.length) $("choose-files").focus();  // the question and its buttons are gone
   if (ask && how) await sendFile(ask.file, how === "replace" ? `&replace=${encodeURIComponent(ask.name)}` : "&keep=1");
   refreshFiles(true);
 }
 
-async function removeFile(name, btn) {
-  if (!confirmClick(btn, `Click again to move it to the ${trashName()}`)) return;
+// The list is rebuilt when a file changes (another one finishes being read), so the question is kept with arm.
+// The question on the button, and with a file name, the spoken form that says which file.
+const removeQuestion = (name = "") => `Click again to move it to the ${trashName()}${name ? `: ${name}` : ""}`;
+async function removeFile(name) {
+  const key = `remove:${name}`;
+  if (!isArmed(key)) { arm(key, removeQuestion(name), renderFiles); return; }
+  leaveConfirm();
   try {
     const resp = await api("/api/myfiles/remove", { method: "POST", body: JSON.stringify({ name }) });
     fileNotes.push(resp.ok ? { text: `Removed ${name}. It's in the ${trashName()} if you want it back.` }
@@ -1308,7 +1507,6 @@ $("files-move").onclick = async () => {
     ? "Survival LLM now searches the files in that folder. The files in the old folder stay where they were."
     : out.error || "Couldn't use that folder.";
   $("files-move-status").className = resp && !resp.ok ? "error" : "meta";
-  filesSig = "";
   refreshFiles(true);
 };
 $("ask-replace").onclick = () => answerAsk("replace");
@@ -1337,7 +1535,7 @@ document.addEventListener("drop", (e) => {
 
 // ---------- updates ----------
 const updatesDialog = $("updates-dialog");
-let updateReport = null, updateChecking = false, updatesSig = "";
+let updateReport = null, updateChecking = false;
 const day = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { dateStyle: "medium" });
 const size = (gb) => (Number(gb) < 1 ? `${Math.round(Number(gb) * 1000)} MB` : `${Number(gb)} GB`);
 let updateError = "";
@@ -1364,7 +1562,7 @@ function renderVersion() {
 }
 
 async function openUpdates(check) {
-  updatesSig = "";
+  delete $("updates-body").dataset.sig;
   if (!updatesDialog.open) updatesDialog.showModal();
   updateChecking = true;
   renderUpdates();
@@ -1391,7 +1589,7 @@ function renderUpdates() {
       if (busy(job)) html += progressHTML(job, `Downloading Survival LLM ${esc(a.version)}`, "Update download");
       else if (job?.status === "done") html += `<p>Installed. Survival LLM is restarting into the new version…</p>`;
       else if (a.blocker) html += `<p>${esc(a.blocker)}</p>
-        <p><a href="${esc(r.download_page)}" target="_blank" rel="noopener">Get the new version from the website</a></p>`;
+        <p><a id="updates-website" href="${esc(r.download_page)}" target="_blank" rel="noopener">Get the new version from the website</a></p>`;
       else html += `${job?.status === "error" || updateError ? `<p class="error">${esc(updateError || job.error)}</p>` : ""}
         <button class="primary" type="button" id="install-update">Update now</button>
         <p class="meta">Survival LLM downloads the new version, closes, and opens again a few seconds later. Your AI models,
@@ -1416,12 +1614,12 @@ function renderUpdates() {
       <button class="link" type="button" id="updates-library">Library window</button>.</p>`;
     if (r.checked) html += `<p class="meta">Last checked ${esc(new Date(r.checked * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))}.</p>`;
   }
-  if (html === updatesSig) return;  // rebuilding an unchanged window would knock keyboard focus off its buttons
-  updatesSig = html;
-  $("updates-body").innerHTML = html;
-  if ($("install-update")) $("install-update").onclick = installUpdate;
-  if ($("update-library")) $("update-library").onclick = () => startLibraryDownload(r.library.id);
-  if ($("updates-library")) $("updates-library").onclick = () => { updatesDialog.close(); openLibrary(); };
+  // A button that a download replaced: focus goes to the nearest one that remains.
+  redraw($("updates-body"), html, () => $("close-updates"), () => {
+    if ($("install-update")) $("install-update").onclick = installUpdate;
+    if ($("update-library")) $("update-library").onclick = () => startLibraryDownload(r.library.id);
+    if ($("updates-library")) $("updates-library").onclick = () => { updatesDialog.close(); openLibrary(); };
+  });
 }
 
 async function installUpdate() {
@@ -1444,6 +1642,7 @@ $("banner-dismiss").onclick = () => {
   else remember("update-dismissed", state?.update?.app || "");
   $("update-banner").hidden = true;
   renderVersion();  // the library's offer can show next
+  if ($("update-banner").hidden) focusQuestion(); else $("banner-dismiss").focus();  // hiding the button dropped focus
 };
 
 // ---------- memory: the AI's notes about the person, viewable and editable ----------

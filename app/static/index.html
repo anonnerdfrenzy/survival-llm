@@ -11,7 +11,7 @@
 <body>
 <header class="top">
   <div class="brand"><span class="logo" aria-hidden="true"></span>Survival LLM<span id="dev-badge" class="dev-badge" hidden>Dev</span></div>
-  <div class="status" id="status">Starting…</div>
+  <div class="status" id="status" tabindex="-1">Starting…</div>
   <div class="controls">
     <button id="model-btn" class="ghost model-btn" type="button" title="Choose which AI model answers">
       Model: <strong id="model-name">none yet</strong> <span aria-hidden="true">▾</span>
@@ -87,7 +87,7 @@
       <button id="close-reader" class="ghost icon" type="button" aria-label="Close">✕</button>
     </div>
     <p id="reader-lib" class="reader-lib meta" hidden></p>
-    <div id="reader-body" class="reader-body"></div>
+    <div id="reader-body" class="reader-body" tabindex="0" role="region" aria-label="Article or search results"></div>
   </aside>
 </main>
 
@@ -98,6 +98,7 @@
   </div>
   <p class="meta" id="models-intro"></p>
   <div id="models-list"></div>
+  <div class="sr-only announce" aria-live="polite"></div>
 </dialog>
 <dialog id="prompt-dialog" class="dialog wide" aria-labelledby="prompt-title">
   <div class="dialog-head">
@@ -113,6 +114,7 @@
     <button id="prompt-reset" class="ghost" type="button">Reset to default</button>
     <button id="prompt-save" class="primary" type="button">Save</button>
   </div>
+  <div class="sr-only announce" aria-live="polite"></div>
 </dialog>
 <dialog id="files-dialog" class="dialog wide" aria-labelledby="files-title">
   <div class="dialog-head">
@@ -142,6 +144,7 @@
     <button id="files-move" class="ghost" type="button">Use another folder…</button>
   </div>
   <p id="files-move-status" class="meta" aria-live="polite"></p>
+  <div class="sr-only announce" aria-live="polite"></div>
 </dialog>
 <dialog id="memory-dialog" class="dialog wide" aria-labelledby="memory-title">
   <div class="dialog-head">
@@ -160,6 +163,7 @@
     <button id="memory-clear" class="ghost" type="button">Delete all</button>
     <button id="memory-save" class="primary" type="button">Save</button>
   </div>
+  <div class="sr-only announce" aria-live="polite"></div>
 </dialog>
 <dialog id="library-dialog" class="dialog wide" aria-labelledby="library-title">
   <div class="dialog-head">
@@ -167,6 +171,7 @@
     <button id="close-library" class="ghost icon" type="button" aria-label="Close">✕</button>
   </div>
   <div id="library-body" aria-live="polite"></div>
+  <div class="sr-only announce" aria-live="polite"></div>
 </dialog>
 <dialog id="updates-dialog" class="dialog" aria-labelledby="updates-title">
   <div class="dialog-head">
@@ -174,6 +179,7 @@
     <button id="close-updates" class="ghost icon" type="button" aria-label="Close">✕</button>
   </div>
   <div id="updates-body" aria-live="polite"></div>
+  <div class="sr-only announce" aria-live="polite"></div>
 </dialog>
 <div id="drop-overlay" class="drop-overlay" hidden>Drop to add to Your files</div>
 <div id="announce" class="sr-only" aria-live="polite"></div>

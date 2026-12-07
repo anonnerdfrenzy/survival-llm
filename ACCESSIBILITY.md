@@ -1,0 +1,128 @@
+# Accessibility
+
+A person who uses a keyboard, a screen reader, zoom or reduced motion should be able to do everything in Survival LLM that anyone else can do. This file names the standard the app aims for, the rules that follow from it, and how to check the app against them.
+
+## Scope
+
+| Page | Files |
+|---|---|
+| The app (primary) | `app/static/index.html`, `app/static/app.css`, `app/static/app.js`, and the window options in `app/server.py` |
+| The project web page | `docs/index.html`. `docs/` is live, so a fix goes out with a release publish |
+
+Not covered: the words of library articles and AI answers (the app controls their layout, not their text), and the system's own windows (the folder picker, the WebView2 installer).
+
+## The standard: WCAG 2.2, Level AA
+
+- The whole app is a web page inside a web view, so the W3C's Web Content Accessibility Guidelines (WCAG) apply to it directly.
+- 2.2 is the current version.
+- AA is the level most laws and policies ask for. W3C does not recommend AAA for a whole site, because some content cannot meet every AAA rule.
+- WCAG alone does not prove that a screen reader can follow a streaming chat. Only a screen reader pass can check that, so the manual check has one.
+
+The app is meant to work in each of these:
+
+| System | Web view | Screen reader |
+|---|---|---|
+| Mac | WKWebView (Safari's engine) | VoiceOver |
+| Windows | WebView2 (Chromium) | NVDA, and a quick check with Narrator |
+
+A pass in one web view does not prove the other. A pass in a web browser (`app/server.py --browser`) does not prove the app window, because the window has its own zoom and key handling.
+
+## Priorities
+
+WCAG sorts its rules into four areas. They are W3C's four principles, given here in plain words:
+
+| Area | WCAG name | The question |
+|---|---|---|
+| Visible | Perceivable | Can the person see and read everything, at any zoom and in any theme? |
+| Keyboard | Operable | Can the person do everything with the keyboard alone? |
+| Understandable | Understandable | Does each control say what it does, and each error say what to do? |
+| Screen reader | Robust | Does a screen reader name each control and announce each change? |
+
+The areas have no rank. WCAG's levels set the order of work:
+
+1. **Level A.** The minimum. Without it, some people cannot use the app at all.
+2. **Level AA.** The target. Without it, some people can use the app only with difficulty.
+3. **Beyond AA.** Features a current app is expected to have. Not required, but planned.
+
+## Rules
+
+A new change should aim to meet the Level A and AA rules. Where it does not, say so in the change, so the gap is known. "Level" is the WCAG level, and the number is the WCAG success criterion.
+
+### Visible
+
+| Rule | Level | WCAG |
+|---|---|---|
+| Every image that carries meaning has alt text | A | 1.1.1 |
+| Structure is in the markup, not only in the look: headings, lists, and who wrote each chat message | A | 1.3.1 |
+| Color is never the only sign of a state (an error, a limit, a choice) | A | 1.4.1 |
+| Nothing blinks or moves for more than 5 seconds unless the person can stop it | A | 2.2.2 |
+| Text is 4.5:1 or more against its background (3:1 for large text), in both themes | AA | 1.4.3 |
+| The person can zoom the app window to 200% with the keyboard, and no text is cut off | AA | 1.4.4 |
+| At 320 CSS px wide (400% zoom) nothing needs a sideways scroll | AA | 1.4.10 |
+| Edges of fields, focus outlines and icons are 3:1 or more against what is around them | AA | 1.4.11 |
+
+### Keyboard
+
+| Rule | Level | WCAG |
+|---|---|---|
+| Every action works with the keyboard, and focus never gets stuck | A | 2.1.1, 2.1.2 |
+| Nothing times out on the person. A "click again to confirm" stays until the person answers or leaves it | A | 2.2.1 |
+| Focus stays where the person put it. A redraw does not move it. When a control goes away, focus moves to a named place (the question box, the note that replaced it) | A | 2.4.3 |
+| Focus is always visible | AA | 2.4.7 |
+| Focus is never hidden under other content. While a panel covers the page, Tab stays in the panel | AA | 2.4.11 |
+| Click targets are 24 by 24 CSS px or more, or spaced as far apart | AA | 2.5.8 |
+
+### Understandable
+
+| Rule | Level | WCAG |
+|---|---|---|
+| The page language is set | A | 3.1.1 |
+| Every field has a visible label | A | 3.3.2 |
+| An error says what went wrong in words | A | 3.3.1 |
+| An error says what the person can do next | AA | 3.3.3 |
+
+### Screen reader
+
+| Rule | Level | WCAG |
+|---|---|---|
+| Every control has a name and a role. Icon buttons have an `aria-label` | A | 4.1.2 |
+| A control's spoken name contains its visible label, and changes when the label changes | A | 2.5.3 |
+| Status changes are announced without moving focus: answer ready, a stop or failure, download done or stopped, a confirmation question, a search result count. Announce each change once, not each token or percent | AA | 4.1.3 |
+
+### Beyond AA
+
+| Feature |
+|---|
+| A screen reader reads the finished answer, or one key moves to it |
+| Esc stops a streaming answer, and closes any panel or window |
+| Reduced motion turns off every animation and smooth scroll |
+| Windows contrast themes (`forced-colors`) keep choices and focus visible |
+| No fact lives only in a hover tooltip |
+| Repeated buttons name their target ("Remove manual.pdf", not "Remove") |
+| Links that leave the app say so ("opens in your browser") |
+
+## Checks
+
+A check has two parts. The maintainer decides when to run them: before each release, on a schedule, or after a change to the page.
+
+### Automated: `tests/a11y_test.py`
+
+A plain script in the style of the other tests, run by `tests/run_all.py`. It reads the page files (`index.html`, `app.css`, `docs/index.html`) and the window options in `app/server.py`, and checks the rules that are plain to see in them: names, labels, contrast of the color variables, reduced-motion rules.
+
+What does not belong there:
+- Anything that needs the page to run: focus, announcements, zoom layout, markup that `app.js` builds. The manual check covers those.
+- New dependencies or a browser. The test uses the standard library only, like the rest of `tests/`.
+
+### Manual
+
+Run it in the app window, not a web browser. On the Mac, use `bin/dev --release`, and `bin/dev --new-user` for the setup screens. Run it on Mac and on Windows.
+
+| Pass | Steps | Pass when |
+|---|---|---|
+| Keyboard | Without a mouse: go through setup, ask a question, stop an answer, open a source, search the library, add and remove a file, edit memory, switch model, quit | Every step works. Focus is always visible and never lands on something hidden |
+| Screen reader | The same steps with VoiceOver (Mac) and NVDA (Windows) | Each control has a name. The person hears each status change in the Screen reader rules |
+| Zoom | Zoom to 200% with the keyboard, then to 400%. At each, ask a question and open a source | No cut-off or overlapping text, no sideways scroll |
+| Reduced motion | Turn on the system setting. Ask a question | Nothing blinks, spins or glides |
+| Themes | Dark mode on both systems, and one Windows contrast theme | All text is readable. The picked option and the focus outline are visible |
+
+After a change to `docs/index.html`, run the Keyboard and Zoom passes on that page in a web browser.

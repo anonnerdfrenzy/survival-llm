@@ -3,9 +3,10 @@
   --panel: #ffffff;
   --text: #1d1c1a;
   --muted: #6b6963;
-  --line: #e3e1db;
+  --line: #cfccc4;
   --accent: #8f5400;
   --accent-text: #ffffff;
+  --focus: var(--accent);  /* the keyboard focus outline, on every control */
   --user: #efe9dd;
   --cite: #fff1c7;
   --cite-line: #e5b84a;
@@ -18,7 +19,7 @@
     --panel: #1e1d1a;
     --text: #ecebe6;
     --muted: #a3a097;
-    --line: #2f2d29;
+    --line: #3d3b35;
     --accent: #f0b54a;
     --accent-text: #1d1405;
     --user: #2a2620;
@@ -29,7 +30,7 @@
   }
 }
 :root[data-theme="dark"] {
-  --bg: #151412; --panel: #1e1d1a; --text: #ecebe6; --muted: #a3a097; --line: #2f2d29;
+  --bg: #151412; --panel: #1e1d1a; --text: #ecebe6; --muted: #a3a097; --line: #3d3b35;
   --accent: #f0b54a; --accent-text: #1d1405; --user: #2a2620; --cite: #3a311c; --cite-line: #b88a2a;
   --danger: #f2b8b5; color-scheme: dark;
 }
@@ -114,7 +115,6 @@ progress { width: 100%; height: 10px; margin-top: 8px; accent-color: var(--accen
 .ob-option input { appearance: none; flex: none; width: 18px; height: 18px; margin: 4px 0 0; border-radius: 50%;
   border: 2px solid var(--muted); background: var(--panel); }
 .ob-option input:checked { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 3px var(--panel); }
-.ob-option input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ob-main { display: block; flex: 1; min-width: 0; }
 .ob-name { font-weight: 650; }
 .ob-size { color: var(--muted); margin-left: 4px; }
@@ -155,7 +155,7 @@ body.onboarding #composer { display: none; }
 .setup.compact .ob-hero, .setup.compact .ob-tip, .setup.compact .ob-foot { display: none; }
 
 /* messages */
-.msg { margin: 0 auto 18px; }
+.msg { margin: 0 auto 18px; position: relative; }  /* relative: keeps the hidden speaker name inside the scrolling list */
 .msg.user .bubble {
   background: var(--user); border-radius: 14px; padding: 10px 14px; margin-left: auto; width: fit-content;
   max-width: 85%; white-space: pre-wrap;
@@ -169,8 +169,7 @@ body.onboarding #composer { display: none; }
 .answer li { margin: 2px 0; }
 .answer code, .reader-body code { background: var(--user); padding: 1px 5px; border-radius: 5px; font-size: 14px; }
 .answer pre { background: var(--user); padding: 10px; border-radius: 8px; overflow-x: auto; }
-.cursor::after { content: "▍"; color: var(--accent); animation: blink 1s steps(2) infinite; }
-@keyframes blink { 50% { opacity: 0; } }
+.cursor::after { content: "▍"; color: var(--accent); }  /* steady: a blink that runs for the whole answer can't be stopped */
 .meta { color: var(--muted); font-size: 13px; margin-top: 6px; }
 .sources { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .sources .label { color: var(--muted); font-size: 13px; width: 100%; }
@@ -190,7 +189,7 @@ details.more summary { cursor: pointer; }
 .composer > * { max-width: 760px; margin: 0 auto; }
 textarea {
   display: block; width: 100%; resize: none; border: 1px solid var(--line); border-radius: 12px;
-  padding: 10px 12px; background: var(--bg); max-height: 200px; outline: none;
+  padding: 10px 12px; background: var(--bg); max-height: 200px;
 }
 textarea:focus { border-color: var(--accent); }
 .composer-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
@@ -319,8 +318,13 @@ details.how .activity { margin: 4px 0 0 14px; }
   padding: 10px 0; cursor: pointer; color: inherit; font: inherit; }
 .result span { display: block; }
 .doc-head { position: sticky; top: -16px; background: var(--panel); padding: 12px 0 6px; margin-top: -12px; z-index: 1; }
-.doc-head h2:focus { outline: none; }
-a:focus-visible, button:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* One focus outline for every control. Without a rule a text box, a checkbox or the status line gets the system's
+   own ring, whose color the app does not choose (on a Mac it was too faint on a white panel). */
+a:focus-visible, button:focus-visible, select:focus-visible, summary:focus-visible, input:focus-visible,
+textarea:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* A text box has its own edge, so the outline sits on it: a gap would crowd the buttons beside the question box. */
+textarea:focus-visible, input:not([type="checkbox"], [type="radio"]):focus-visible { outline-offset: 0; }
+.reader-body:focus-visible { outline-offset: -2px; }  /* inside its edge: the reader's edges clip an outline outside it */
 @media (max-width: 640px) {
   .model-row { flex-wrap: wrap; }
   .mr-action { width: 100%; text-align: left; }

@@ -2062,6 +2062,18 @@ def ensure_webview2():
     return False
 
 
+def tab_reaches_links(window):
+    """Let Tab stop on links in the Mac app window. The Mac's web view skips links on Tab unless this preference is
+    on. pywebview leaves it off and the person has no setting for it, so a keyboard-only person couldn't open a link
+    (an article's license, the Ollama download, the website in the Updates window). Runs just before the window
+    shows, once its web view exists. Never raises: a failure here must not cost the person the window."""
+    try:
+        view = window.gui.BrowserView.instances[window.uid].webview
+        view.configuration().preferences().setValue_forKey_(True, "tabFocusesLinks")
+    except Exception as exc:  # another pywebview or macOS: the window still opens, with links left as they were
+        print(f"Couldn't let Tab reach links ({exc!r}).", flush=True)
+
+
 def open_window(url):
     """Show the app in its own window (the system's built-in web view) until it is closed. False when this
     computer can't (pywebview or the web view missing), so the caller falls back to the browser."""
@@ -2075,6 +2087,11 @@ def open_window(url):
         webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True  # source links go to the browser, not this window
         window = webview.create_window(f"Survival LLM (dev: {DEV})" if DEV else "Survival LLM", url, width=1280,
                                        height=860, min_size=(420, 520), text_select=True)
+        if sys.platform == "darwin":
+            try:
+                window.events.before_show += tab_reaches_links
+            except Exception:  # a pywebview without this event: the window still opens, with links left as they were
+                pass
         quit_hooks.append(window.destroy)
         windows.append(window)
         webview.start(gui="edgechromium" if os.name == "nt" else None, private_mode=False,
