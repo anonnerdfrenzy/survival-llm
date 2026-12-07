@@ -1095,8 +1095,8 @@ function readerTools() {
   const buttons = [...document.querySelectorAll("#reader-tools .reader-buttons > *")];
   $("reader-tools").hidden = !buttons.some((b) => !b.hidden) && $("reader-note").hidden;
 }
-// The library article open in the reader ({id: its passage, docId}), for the save buttons; null for results or a file
-// of the person's own (already on this computer).
+// The library article open in the reader ({docId, pick: the passage Save selected passage saves}), for the save
+// buttons; null for results or a file of the person's own (already on this computer).
 let openDoc = null;
 function setOpenDoc(doc) {
   openDoc = doc;
@@ -1121,8 +1121,8 @@ async function saveArticle(e) {
   readerNote("Saving…");
   let out = {}, ok = false;
   try {
-    const body = passage ? { id: doc.pick, doc_id: doc.docId, passage: true } : { id: doc.id, doc_id: doc.docId };
-    const resp = await api("/api/save", { method: "POST", body: JSON.stringify(body) });
+    // any passage's id names its article, so one id serves both buttons
+    const resp = await api("/api/save", { method: "POST", body: JSON.stringify({ id: doc.pick, doc_id: doc.docId, passage }) });
     out = await resp.json().catch(() => ({}));
     ok = resp.ok;
   } catch (err) {
@@ -1238,7 +1238,7 @@ async function openArticle(id, how = "This matched the search", opener = null) {
   }
   if (request !== readerRequest) return;  // a newer source was opened meanwhile
   const mine = doc.source === "Your files";
-  setOpenDoc(mine ? null : { id: doc.focus, docId: doc.doc_id, pick: doc.focus });
+  setOpenDoc(mine ? null : { docId: doc.doc_id, pick: doc.focus });
   copyHead = `${doc.title}\n${doc.source}${doc.official ? " (Official)" : ""}${doc.url ? " · " + doc.url : ""}`;
   let html = `<div class="doc-head">${copyButton("Copy the whole article")}<h2 id="doc-title" tabindex="-1">${esc(doc.title)}</h2>
     <div class="src-line">${esc(doc.source)}${doc.official ? ' <span class="official" title="Published by a government or health agency. They do not endorse this app.">Official</span>' : ""}${doc.url ? " · " + esc(doc.url) : ""}</div>

@@ -1958,8 +1958,9 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, reply)
 
     def _save(self, body):
-        """Save the article holding passage body["id"] beside Your files (body["passage"]: only that passage). The page sends only the id: the server reads
-        the text and makes the file name. Computed at each save, the folder follows Your files when it moves."""
+        """Save the article holding passage body["id"] beside Your files (body["passage"]: only that passage). The
+        page sends only the id: the server reads the text and makes the file name. Computed at each save, the folder
+        follows Your files when it moves."""
         try:
             pid = int(body.get("id"))
         except (TypeError, ValueError, OverflowError):

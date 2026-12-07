@@ -88,7 +88,7 @@ def passage(doc, part_id):
             run = i if run is None else run
             size += len(lines[i].strip())
     top = next((i for i in range(best, -1, -1) if levels[i]), None)
-    return ("" if top is None else _HEADING.match(lines[top]).group(2).strip()), number, body
+    return ("" if top is None else _HEADING.match(lines[top]).group(2)), number, body
 
 
 def text(doc, passage=None, today=None):
@@ -123,14 +123,15 @@ def save(folder, doc, passage=None, today=None):
     file with this name and this text was there, so nothing was written. Another text under the same name gets
     " (2)", " (3)"..."""
     content = text(doc, passage, today)
+    want = _body(content)
     heading, number = passage[:2] if passage else ("", 0)
-    base = file_name(doc["title"], doc.get("source", ""), heading, folder, number)[:-4]
+    base = file_name(doc["title"], doc["source"], heading, folder, number)[:-4]
     os.makedirs(folder, exist_ok=True)
     for n in range(1, 1000):
         path = os.path.join(folder, base + (f" ({n})" if n > 1 else "") + ".txt")
         try:
             with open(path, encoding="utf-8") as f:
-                if _body(f.read()) == _body(content):
+                if _body(f.read()) == want:
                     return path, True
         except FileNotFoundError:
             break
