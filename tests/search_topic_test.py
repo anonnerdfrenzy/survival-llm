@@ -1,6 +1,6 @@
 """Checks the search tool's topic: a value outside the list (gpt-oss sent source names such as "Ready.gov") searches
-everything instead of matching nothing, an empty search names the topic it used, and the tool's description lists
-the topics. No Ollama and no library: a fake library records the topic it was asked for.
+everything instead of matching nothing, an empty search gives one message whatever the topic, and the tool's
+description lists the topics. No Ollama and no library: a fake library records the topic it was asked for.
 
 Usage: .venv/bin/python tests/search_topic_test.py"""
 import os
@@ -37,10 +37,11 @@ for sent, used in [("Ready.gov", "any"), ("WikiMed", "any"), ("emergency", "emer
           f"searched {lib.topics}, event {event['topic']}")
     check(f"topic {sent!r} still returns the hits", "[id 7] Generators" in text, text)
 
-text, _ = core.run_tool(FakeLibrary([]), "search_library", {"query": "generator", "topic": "medical"})
-check("an empty search in a topic names it", '"medical"' in text and '"any"' in text, text)
-text, _ = core.run_tool(FakeLibrary([]), "search_library", {"query": "generator", "topic": "Ready.gov"})
-check("an empty search with a bad topic gives the plain message", text == "No results. Try different or fewer keywords.", text)
+# An empty topic search already means the whole library had nothing, so the message doesn't suggest another topic.
+for sent in ("medical", "Ready.gov"):
+    text, _ = core.run_tool(FakeLibrary([]), "search_library", {"query": "generator", "topic": sent})
+    check(f"an empty search with topic {sent!r} gives the plain message",
+          text == "No results. Try different or fewer keywords.", text)
 
 spec = next(t for t in core.TOOLS if t["function"]["name"] == "search_library")["function"]["parameters"]
 desc = spec["properties"]["topic"]["description"]

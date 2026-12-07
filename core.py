@@ -195,14 +195,15 @@ def run_tool(library, name, args):
     """Run one tool call. Returns (text for the model, event for the screen or None)."""
     if name == "search_library":
         query, topic = str(args.get("query", "")), args.get("topic") or "any"
-        if topic not in TOPICS:  # the tool's topic list isn't enforced, and a topic outside it would match nothing
+        # The tool's topic list isn't enforced. A topic outside it would cost a topic-limited query that matches
+        # nothing, and the screen would show a topic that wasn't searched.
+        if topic not in TOPICS:
             topic = "any"
         hits = library.search(query, topic=topic)
         event = {"type": "search", "query": query, "topic": topic,
                  "results": [{k: h[k] for k in ("id", "title", "source", "official")} for h in hits]}
+        # No hits means the whole library had none either: search() falls back to it when a topic finds too little.
         if not hits:
-            if topic != "any":  # told only to reword, a model keeps the same topic and misses again
-                return f'No results in topic "{topic}". Try topic "any", or different or fewer keywords.', event
             return "No results. Try different or fewer keywords.", event
         return "\n\n".join(f"[id {h['id']}] {h['title']} ({h['source']})\n{h['snippet']}" for h in hits), event
     if name in ("read_article", "show_article"):

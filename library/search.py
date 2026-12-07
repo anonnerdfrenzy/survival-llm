@@ -122,15 +122,14 @@ class Library:
         # All words first; any word if that finds too little. When the topic has too little with all words, the
         # whole library is searched instead: on real questions it found the article the model needed more often
         # than any word inside the topic did.
-        tries = [(True, " ")] if topic else []
-        tries += [(False, " "), (False, " OR ")]
+        tries = ([(" ", topic)] if topic else []) + [(" ", None)] + ([(" OR ", None)] if len(words) > 1 else [])
         hits = []
-        for limited, joiner in tries:
+        for joiner, limit_to in tries:
             hits = self.db.execute(
                 "SELECT fts.rowid, rank FROM fts WHERE fts MATCH ? AND rank MATCH 'bm25(4.0, 1.0)' "
-                f"{in_topic if limited else ''}ORDER BY rank LIMIT 300",
-                (joiner.join(terms), *([topic] if limited else []))).fetchall()
-            if len(hits) >= 3 or (len(words) == 1 and (hits or not limited)):
+                f"{in_topic if limit_to else ''}ORDER BY rank LIMIT 300",
+                (joiner.join(terms), *([limit_to] if limit_to else []))).fetchall()
+            if len(hits) >= 3 or (len(words) == 1 and hits):
                 break
         if not hits:
             return []
