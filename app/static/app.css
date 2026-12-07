@@ -259,7 +259,6 @@ textarea:focus { border-color: var(--accent); }
 .reader-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .reader-buttons .ghost { font-size: 14px; padding: 4px 10px; }
 .reader-note { margin: 6px 0 0; overflow-wrap: anywhere; }
-.reader-buttons:empty { display: none; }
 #library-body h3 { margin: 18px 0 4px; font-size: 16px; }
 #library-body h3:first-child { margin-top: 4px; }
 #library-body p { margin: 4px 0; }
