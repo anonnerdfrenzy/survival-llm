@@ -16,7 +16,8 @@ let pollTimer = null;
 let readerRequest = 0;     // ignore stale article loads
 let lastFocus = null;      // where focus returns when the reader closes
 let restarting = false;    // an update is installing; the app will restart
-const narrow = () => window.matchMedia("(max-width: 820px)").matches;
+const narrowWindow = window.matchMedia("(max-width: 820px)");
+const narrow = () => narrowWindow.matches;
 
 class StaleTab extends Error {}
 
@@ -150,32 +151,70 @@ function schedulePoll() {
   pollTimer = setTimeout(loadStatus, quick ? 1500 : isReady() ? 15000 : 6000);
 }
 
-// A redraw replaces the buttons inside it, and a replaced button loses keyboard focus. These two put focus back.
-// focusedIn: the id of the control in box that has focus, taken before the redraw ("" when focus is somewhere else).
-const focusedIn = (box) => (box.contains(document.activeElement) ? document.activeElement.id || "none" : "");
-// refocus: after the redraw, focus the control with that id again. When it is gone, focus goes to fallback, a named
-// place, so that it never drops to the page.
-function refocus(id, fallback) {
-  if (!id) return;
-  const el = $(id);
-  if (el && !el.disabled) el.focus(); else fallback.focus();
+// Brings box up to date with new content (html, or a fragment) without taking out the control that has focus. A
+// control that is taken out loses focus, and focusing its replacement makes a screen reader read it out again: on
+// every status check while a download runs. So the elements on the way down to the focused control stay, brought up
+// to date in place, and everything around them is replaced. When the focused control is gone from the new content,
+// the whole box is replaced, and the caller moves focus to a named place.
+function patch(box, content) {
+  const next = typeof content === "string"
+    ? Object.assign(document.createElement("template"), { innerHTML: content }).content : content;
+  if (!keepFocused(box, next, document.activeElement)) box.replaceChildren(...next.childNodes);
 }
+// What names a control across redraws: its id, its row key, or a radio button's name and value.
+const keyOf = (el) => el.id || el.dataset?.key || (el.name ? `${el.name}=${el.value}` : "");
+function keepFocused(live, next, active) {
+  const holder = [...live.children].find((el) => el.contains(active));
+  if (!holder) return false;
+  // Its counterpart in next: by its own key, else the one that holds the focused control's key (a line added above
+  // must not shift the match), else the same place among elements of its kind.
+  const key = keyOf(holder), inner = keyOf(active), kids = [...next.children];
+  const holds = (el, k) => [el, ...el.querySelectorAll("*")].some((d) => keyOf(d) === k);
+  const sameTag = (list) => list.filter((el) => el.tagName === holder.tagName);
+  const twin = key ? kids.find((el) => keyOf(el) === key)
+    : inner ? kids.find((el) => holds(el, inner))
+      : sameTag(kids)[sameTag([...live.children]).indexOf(holder)];
+  if (!twin || twin.tagName !== holder.tagName) return false;
+  if (holder === active) {
+    if (holder.innerHTML !== twin.innerHTML) holder.innerHTML = twin.innerHTML;
+  } else if (!keepFocused(holder, twin, active)) {
+    return false;
+  }
+  for (const a of [...holder.attributes]) if (!twin.hasAttribute(a.name)) holder.removeAttribute(a.name);
+  for (const a of twin.attributes) if (holder.getAttribute(a.name) !== a.value) holder.setAttribute(a.name, a.value);
+  for (const on of ["onclick", "onchange", "ontoggle"]) holder[on] = twin[on];  // modelRows sets them before patch
+  const nodes = [...next.childNodes], at = nodes.indexOf(twin);
+  for (const n of [...live.childNodes]) if (n !== holder) n.remove();
+  holder.before(...nodes.slice(0, at));
+  holder.after(...nodes.slice(at + 1));
+  return true;
+}
+// True when focus was in box before a patch and is not on a usable control in it now.
+const lostFrom = (box) => !box.contains(document.activeElement) || document.activeElement.disabled;
+// Patches html into box and binds its controls. An unchanged box is left alone. When the focused control is gone
+// or switched off, focus goes to fallback, a named place, so that it never drops to the page. fallback runs after
+// the patch, so it can name a control the new html made. To force a redraw, delete box.dataset.sig.
+function redraw(box, html, fallback, bind) {
+  if (box.dataset.sig === html) return;
+  box.dataset.sig = html;
+  const hadFocus = box.contains(document.activeElement);
+  patch(box, html);
+  bind?.();
+  if (hadFocus && lostFrom(box)) fallback()?.focus();
+}
+const firstControl = (box) => box.querySelector("input:not(:disabled), button:not(:disabled)");
 // The named place for focus when the control that was pressed goes away: the question box, or the setup screen while
 // there is no question box yet.
 function focusQuestion() {
   if (els.input.offsetParent) els.input.focus();
-  else els.setup.querySelector("input:not(:disabled), button:not(:disabled)")?.focus();
+  else firstControl(els.setup)?.focus();
 }
 // True when focus is on nothing, or still on el. Only then is it right to move it: the person hasn't gone elsewhere.
 const focusLost = (el) => !document.activeElement || document.activeElement === document.body || document.activeElement === el;
 
 function setStatus(kind, html) {
-  const next = `<span class="dot ${kind}"></span>${html}`;
-  if (els.status.dataset.sig === next) return;  // unchanged: a redraw on every status check would take focus off its button
-  els.status.dataset.sig = next;
-  const focused = focusedIn(els.status);
-  els.status.innerHTML = next;
-  refocus(focused, els.status);  // its button is gone ("Start it", once the engine starts): the line that replaced it
+  // When its button is gone ("Start it", once the engine starts), focus goes to the line that replaced it.
+  redraw(els.status, `<span class="dot ${kind}"></span>${html}`, () => els.status);
 }
 
 function renderStatus() {
@@ -207,12 +246,8 @@ function showModel() {
   const html = `Answering with <strong>${esc(nameOf(currentModel))}</strong>`
     + (entry ? ` by ${esc(entry.maker)}. ${esc(entry.blurb)}` : ".")
     + ` <button class="ghost" type="button" id="change-model">Change model</button>`;
-  if (els.using.dataset.sig === html) return;  // unchanged: keep the button that keyboard focus may be on
-  els.using.dataset.sig = html;
-  const focused = focusedIn(els.using);  // after a model switch, focus is back on Change model, which this replaces
-  els.using.innerHTML = html;
-  $("change-model").onclick = openModels;
-  refocus(focused, $("change-model"));
+  // After a model switch, focus is back on Change model, which this replaces.
+  redraw(els.using, html, () => $("change-model"), () => { $("change-model").onclick = openModels; });
 }
 
 function warm(model) {
@@ -284,8 +319,8 @@ function modelRows(container, { onlyFitting = false } = {}) {
     currentModel, onlyFitting]);
   if (container.dataset.sig === sig) return;  // unchanged: keep the buttons a click or keyboard focus is on
   container.dataset.sig = sig;
-  const focusedKey = document.activeElement?.closest?.(".model-row")?.dataset.key;
-  container.innerHTML = "";
+  const hadFocus = container.contains(document.activeElement);
+  const next = document.createDocumentFragment();
   const rows = state.catalog.filter((c) => !onlyFitting || (c.fits && c.fits_disk) || c.installed);
   for (const c of rows) {
     const current = c.installed && c.model === currentModel;
@@ -326,11 +361,11 @@ function modelRows(container, { onlyFitting = false } = {}) {
     } else {
       action.innerHTML = `<p class="meta">Too big for this computer</p>`;
     }
-    container.appendChild(row);
+    next.appendChild(row);
   }
   const others = state.models.filter((m) => !state.catalog.some((c) => c.installed && c.model === m.model));
   if (others.length && !onlyFitting) {
-    container.insertAdjacentHTML("beforeend", `<div class="group-title">Other models on this computer</div>`);
+    next.appendChild(Object.assign(document.createElement("div"), { className: "group-title", textContent: "Other models on this computer" }));
     for (const m of others) {
       const current = m.model === currentModel;
       const row = document.createElement("div");
@@ -341,14 +376,13 @@ function modelRows(container, { onlyFitting = false } = {}) {
         <div class="mr-meta">${m.tested ? "Another copy of a model listed above." : "Not tested with Survival LLM; answers may be worse."}</div></div>
         <div class="mr-action"><button type="button" class="ghost" ${current ? "disabled" : ""}>${current ? "In use" : "Use this"}</button></div>`;
       row.querySelector("button").onclick = (e) => selectModel(m.model, e.currentTarget);
-      container.appendChild(row);
+      next.appendChild(row);
     }
   }
+  patch(container, next);
   // The focused row's button can be gone now (Download, once its row shows the progress bar) or switched off. Focus
   // then goes to the window's Close button, a named place, so that it never drops to the page.
-  if (focusedKey) {
-    (container.querySelector(`.model-row[data-key="${CSS.escape(focusedKey)}"] button:not(:disabled)`) || $("close-models")).focus();
-  }
+  if (hadFocus && lostFrom(container)) $("close-models").focus();
 }
 
 function renderModels() {
@@ -406,7 +440,7 @@ const speedText = (bytesPerSecond) => {  // in megabits a second (Mb/s), like in
   const mbits = (bytesPerSecond * 8) / 1e6;
   return `${mbits >= 10 ? Math.round(mbits) : mbits.toFixed(1)} Mb/s`;
 };
-let doneJobs = new Set(), setupSig = "", sawSetup = false;
+let doneJobs = new Set(), sawSetup = false;
 // A button waiting for its second click on a screen that redraws: the redraw writes the question as its label (and
 // marks it data-armed), so the question stays through every status check. confirmClick's rules for leaving apply.
 let armedKey = "";
@@ -672,17 +706,16 @@ function renderSetup() {
       sawSetup = false;
     }
     const focusInside = els.setup.contains(document.activeElement);
-    setupSig = ""; els.setup.innerHTML = "";
+    delete els.setup.dataset.sig; els.setup.innerHTML = "";
     if (focusInside) focusQuestion();  // setup finished with focus on its screen, which is gone
     return;
   }
-  const html = s.setup ? progressView(s) : chooseView(s);
-  if (html === setupSig) return;  // rebuilding an unchanged screen would knock keyboard focus off its buttons
-  setupSig = html;
-  const focused = document.activeElement;
-  const focusedId = focused?.id, focusedRadio = focused?.name?.startsWith("ob-") ? [focused.name, focused.value] : null;
-  const pressedHere = !!focusedId && els.setup.contains(focused);
-  els.setup.innerHTML = html;
+  // The focused button can be gone ("Try now", "Try again" or "Start it again", once the download or the engine
+  // starts): focus then goes to "Change what to download", or to the first control of the screen.
+  redraw(els.setup, s.setup ? progressView(s) : chooseView(s), () => $("ob-change") || firstControl(els.setup), bindSetup);
+}
+
+function bindSetup() {
   for (const r of els.setup.querySelectorAll('input[name="ob-pack"]')) r.onchange = () => { choice.pack = r.value; renderSetup(); };
   for (const r of els.setup.querySelectorAll('input[name="ob-model"]')) r.onchange = () => { choice.model = r.value; renderSetup(); };
   if ($("ob-start")) $("ob-start").onclick = startSetup;
@@ -691,17 +724,12 @@ function renderSetup() {
   if ($("ob-change")) {
     $("ob-change").onclick = () => {
       if (isArmed("change")) { leaveConfirm(); changeSetup(); }
-      else arm("change", "Click again to stop the download and choose again", () => { setupSig = ""; renderSetup(); });
+      else arm("change", "Click again to stop the download and choose again", () => { delete els.setup.dataset.sig; renderSetup(); });
     };
   }
   if ($("ob-search")) $("ob-search").onclick = () => { showReader($("ob-search")); els.search.focus(); };
   if ($("start-ollama")) $("start-ollama").onclick = () => api("/api/start-ollama", { method: "POST", body: "{}" }).then(loadStatus);
   if ($("ob-where")) $("ob-where").onclick = () => moveLibrary();
-  if (focusedId && $(focusedId)) $(focusedId).focus();
-  // The focused button is gone ("Try now", "Try again" or "Start it again", once the download or the engine starts):
-  // focus goes to "Change what to download", or to the first control of the screen, so it never drops to the page.
-  else if (pressedHere) ($("ob-change") || els.setup.querySelector("input:not(:disabled), button:not(:disabled)"))?.focus();
-  else if (focusedRadio) els.setup.querySelector(`input[name="${focusedRadio[0]}"][value="${CSS.escape(focusedRadio[1])}"]`)?.focus();
 }
 
 async function startSetup(e) {
@@ -724,20 +752,20 @@ async function startSetup(e) {
 
 async function changeSetup() {
   try { await api("/api/setup/cancel", { method: "POST", body: "{}" }); } catch { /* shown via status */ }
-  setupSig = "";
+  delete els.setup.dataset.sig;
   await loadStatus();
   if (focusLost(null)) focusQuestion();  // the progress screen and its button are gone: the first choice on the setup screen
 }
 
 // ---------- the Library window: which pack is installed, the other one, and where it's kept (#4, #9) ----------
 const libraryDialog = $("library-dialog");
-let librarySig = "", libraryNote = null;  // libraryNote: {text, error} about the last move
+let libraryNote = null;  // libraryNote: {text, error} about the last move
 const packName = (id) => packNames[id]?.name || { lite: "Essentials", full: "Everything" }[id] || id;
 
 function openLibrary(keepNote = false) {
   if (!state) return;
   if (keepNote !== true) libraryNote = null;
-  librarySig = "";
+  delete $("library-body").dataset.sig;
   renderLibrary();
   if (!libraryDialog.open) libraryDialog.showModal();
 }
@@ -779,20 +807,20 @@ function renderLibrary() {
       : s.packs_error === "unavailable" ? "The list of libraries isn't available right now. It checks again every minute."
       : "Getting the list of libraries…"}</p>`;
   }
-  if (html === librarySig) return;  // rebuilding an unchanged window would knock keyboard focus off its buttons
-  librarySig = html;
-  const focused = focusedIn($("library-body"));
-  $("library-body").innerHTML = html;
+  // A button that a download or a move replaced: focus goes to the nearest one that remains.
+  redraw($("library-body"), html, () => $("close-library"), bindLibrary);
+}
+
+function bindLibrary() {
   if ($("lib-show")) $("lib-show").onclick = () => api("/api/library/open", { method: "POST", body: "{}" }).catch(() => {});
   if ($("lib-move")) $("lib-move").onclick = () => moveLibrary();
   for (const b of $("library-body").querySelectorAll("button[data-pack]")) {
     const key = `switch:${b.dataset.pack}`;
     b.onclick = () => {
       if (!state.library || isArmed(key)) { leaveConfirm(); startLibraryDownload(b.dataset.pack); }
-      else arm(key, "Click again to download it", () => { librarySig = ""; renderLibrary(); });
+      else arm(key, "Click again to download it", () => { delete $("library-body").dataset.sig; renderLibrary(); });
     };
   }
-  refocus(focused, $("close-library"));  // a button that a download or a move replaced: the nearest one that remains
 }
 
 function renderReaderLibrary() {
@@ -827,7 +855,8 @@ async function moveLibrary() {
     else if (out.existing) libraryNote = { text: "That folder already had a library, so Survival LLM uses it now." };
     else if (out.same) libraryNote = { text: "The library is already there." };
   } catch { return; }
-  librarySig = setupSig = "";
+  delete $("library-body").dataset.sig;
+  delete els.setup.dataset.sig;
   await loadStatus();
   if (libraryNote) { announce(libraryNote.text); if (!libraryDialog.open && libraryNote.error) openLibrary(true); }
 }
@@ -1191,7 +1220,7 @@ function coverPage() {
   for (const el of underReader) el.inert = covered;
   if (covered && focusUnder) els.search.focus();  // focus was on a control that is now covered
 }
-window.matchMedia("(max-width: 820px)").addEventListener("change", coverPage);  // the window got narrower or wider
+narrowWindow.addEventListener("change", coverPage);  // the window got narrower or wider
 
 function showReader(opener) {
   if (opener) lastFocus = opener;
@@ -1476,7 +1505,7 @@ document.addEventListener("drop", (e) => {
 
 // ---------- updates ----------
 const updatesDialog = $("updates-dialog");
-let updateReport = null, updateChecking = false, updatesSig = "";
+let updateReport = null, updateChecking = false;
 const day = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { dateStyle: "medium" });
 const size = (gb) => (Number(gb) < 1 ? `${Math.round(Number(gb) * 1000)} MB` : `${Number(gb)} GB`);
 let updateError = "";
@@ -1503,7 +1532,7 @@ function renderVersion() {
 }
 
 async function openUpdates(check) {
-  updatesSig = "";
+  delete $("updates-body").dataset.sig;
   if (!updatesDialog.open) updatesDialog.showModal();
   updateChecking = true;
   renderUpdates();
@@ -1555,14 +1584,12 @@ function renderUpdates() {
       <button class="link" type="button" id="updates-library">Library window</button>.</p>`;
     if (r.checked) html += `<p class="meta">Last checked ${esc(new Date(r.checked * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }))}.</p>`;
   }
-  if (html === updatesSig) return;  // rebuilding an unchanged window would knock keyboard focus off its buttons
-  updatesSig = html;
-  const focused = focusedIn($("updates-body"));
-  $("updates-body").innerHTML = html;
-  if ($("install-update")) $("install-update").onclick = installUpdate;
-  if ($("update-library")) $("update-library").onclick = () => startLibraryDownload(r.library.id);
-  if ($("updates-library")) $("updates-library").onclick = () => { updatesDialog.close(); openLibrary(); };
-  refocus(focused, $("close-updates"));  // a button that a download replaced: the nearest one that remains
+  // A button that a download replaced: focus goes to the nearest one that remains.
+  redraw($("updates-body"), html, () => $("close-updates"), () => {
+    if ($("install-update")) $("install-update").onclick = installUpdate;
+    if ($("update-library")) $("update-library").onclick = () => startLibraryDownload(r.library.id);
+    if ($("updates-library")) $("updates-library").onclick = () => { updatesDialog.close(); openLibrary(); };
+  });
 }
 
 async function installUpdate() {
