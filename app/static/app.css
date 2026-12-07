@@ -115,7 +115,6 @@ progress { width: 100%; height: 10px; margin-top: 8px; accent-color: var(--accen
 .ob-option input { appearance: none; flex: none; width: 18px; height: 18px; margin: 4px 0 0; border-radius: 50%;
   border: 2px solid var(--muted); background: var(--panel); }
 .ob-option input:checked { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 3px var(--panel); }
-.ob-option input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .ob-main { display: block; flex: 1; min-width: 0; }
 .ob-name { font-weight: 650; }
 .ob-size { color: var(--muted); margin-left: 4px; }
@@ -322,10 +321,10 @@ details.how .activity { margin: 4px 0 0 14px; }
 /* One focus outline for every control. Without a rule a text box, a checkbox or the status line gets the system's
    own ring, whose color the app does not choose (on a Mac it was too faint on a white panel). */
 a:focus-visible, button:focus-visible, select:focus-visible, summary:focus-visible, input:focus-visible,
-textarea:focus-visible, [tabindex]:focus-visible, .doc-head h2:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+textarea:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 /* A text box has its own edge, so the outline sits on it: a gap would crowd the buttons beside the question box. */
 textarea:focus-visible, input:not([type="checkbox"], [type="radio"]):focus-visible { outline-offset: 0; }
-.reader-body:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }  /* inside its edge: the reader's edges clip an outline outside it */
+.reader-body:focus-visible { outline-offset: -2px; }  /* inside its edge: the reader's edges clip an outline outside it */
 @media (max-width: 640px) {
   .model-row { flex-wrap: wrap; }
   .mr-action { width: 100%; text-align: left; }
