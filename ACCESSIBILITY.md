@@ -107,7 +107,7 @@ A check has two parts. The maintainer decides when to run them: before each rele
 
 ### Automated: `tests/a11y_test.py`
 
-A plain script in the style of the other tests, run by `tests/run_all.py`. It reads the page files (`index.html`, `app.css`, `docs/index.html`) and the window options in `app/server.py`, and checks the rules that are plain to see in them: names, labels, contrast of the color variables, reduced-motion rules, the zoom setting.
+A plain script in the style of the other tests, run by `tests/run_all.py`. It reads the page files (`index.html`, `app.css`, `docs/index.html`) and the window options in `app/server.py`, and checks the rules that are plain to see in them: names, labels, contrast of the color variables, reduced-motion rules.
 
 What does not belong there:
 - Anything that needs the page to run: focus, announcements, zoom layout, markup that `app.js` builds. The manual check covers those.
@@ -121,7 +121,7 @@ Run it in the app window, not a web browser. On the Mac, use `bin/dev --release`
 |---|---|---|
 | Keyboard | Without a mouse: go through setup, ask a question, stop an answer, open a source, search the library, add and remove a file, edit memory, switch model, quit | Every step works. Focus is always visible and never lands on something hidden |
 | Screen reader | The same steps with VoiceOver (Mac) and NVDA (Windows) | Each control has a name. The person hears each status change in the Screen reader rules |
-| Zoom | Zoom to 200%. Ask a question and open a source | No cut-off or overlapping text, no sideways scroll |
+| Zoom | Zoom to 200% with the keyboard, then to 400%. At each, ask a question and open a source | No cut-off or overlapping text, no sideways scroll |
 | Reduced motion | Turn on the system setting. Ask a question | Nothing blinks, spins or glides |
 | Themes | Dark mode on both systems, and one Windows contrast theme | All text is readable. The picked option and the focus outline are visible |
 
