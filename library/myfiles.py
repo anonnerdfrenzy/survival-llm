@@ -15,6 +15,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
 
+import saved
 from library.passages import split_passages
 from library.search import Library, query_words
 
@@ -183,8 +184,11 @@ def sync(folder, db_path):
 
 def _on_disk(folder):
     found = {}
+    # The saved-articles folder can be inside Your files (Your files is the home folder, or a whole drive): its
+    # copies of library articles would show as second results, above the Official sources.
+    skip = saved.folder_for(folder).lower()
     for root, dirs, files in os.walk(folder):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        dirs[:] = [d for d in dirs if not d.startswith(".") and os.path.abspath(os.path.join(root, d)).lower() != skip]
         for name in files:
             if IGNORED.search(name):
                 continue

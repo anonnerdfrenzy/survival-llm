@@ -72,6 +72,8 @@ folder = saved.folder_for(files)
 check("the saved folder is beside Your files, not inside it",
       os.path.dirname(folder) == os.path.dirname(files) and not folder.startswith(files + os.sep)
       and os.path.basename(folder) == "Survival LLM Saved Articles", folder)
+if not folder.startswith(TMP):  # the saves below would land in the real home folder
+    sys.exit("FAILED: the saved folder is outside the test folder: " + folder)
 check("a trailing slash on the files folder changes nothing", saved.folder_for(files + os.sep) == folder)
 same = os.path.join(TMP, "x", "Survival LLM Saved Articles")
 check("Your files named like the saved folder: saves still go beside it, not into it",
@@ -81,6 +83,39 @@ check("the same in other letter case (Mac and Windows disks ignore case): still 
 root = os.path.abspath(os.sep)
 check("Your files at the top of a drive: the saved folder goes in the home folder",
       saved.folder_for(root) == os.path.join(os.path.expanduser("~"), "Survival LLM Saved Articles"), saved.folder_for(root))
+if os.name != "nt":  # Windows doesn't refuse a write by a folder's mode
+    locked = os.path.join(TMP, "locked")
+    os.makedirs(os.path.join(locked, "me"))
+    os.chmod(locked, 0o555)
+    check("no folder can be made beside Your files (Your files is the home folder): the saved folder goes in the home folder",
+          saved.folder_for(os.path.join(locked, "me")) == os.path.join(os.path.expanduser("~"), "Survival LLM Saved Articles"),
+          saved.folder_for(os.path.join(locked, "me")))
+    os.chmod(locked, 0o755)
+
+# The saved folder inside Your files (Your files is the home folder): the sync of Your files leaves it out.
+from library import myfiles
+real_home = os.environ.get("HOME")
+os.environ["HOME"] = os.path.join(TMP, "inside")  # folder_for falls back to the home folder, which is Your files here
+try:
+    mine = os.path.join(TMP, "inside")
+    inside = os.path.join(mine, "Survival LLM Saved Articles")
+    os.makedirs(inside)
+    os.makedirs(os.path.join(mine, "notes"))
+    for path in (os.path.join(inside, "Burns.txt"), os.path.join(mine, "notes", "well.txt")):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("text")
+    os.chmod(TMP, 0o555)
+    try:
+        found = sorted(myfiles._on_disk(mine))
+    finally:
+        os.chmod(TMP, 0o755)
+    check("the sync of Your files skips the saved folder inside it, and nothing else",
+          found == ["notes/well.txt"] or os.name == "nt", found)
+finally:
+    if real_home is None:
+        del os.environ["HOME"]
+    else:
+        os.environ["HOME"] = real_home
 
 # ---------- passages ----------
 

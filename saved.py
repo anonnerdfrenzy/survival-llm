@@ -14,16 +14,27 @@ NAME_BYTES = 150
 
 
 def folder_for(files_dir):
-    """The saved folder: beside Your files, never inside it. The Your files sync reads every subfolder, and a copy
-    there would rank above the Official sources and show twice in search. Your files at the top of a drive (a USB
-    stick, E:\\) has no "beside" that can be written to, so the saved folder goes in the home folder then."""
+    """The saved folder: beside Your files, never inside it when that can be helped. The Your files sync reads every
+    subfolder, and a copy there would rank above the Official sources and show twice in search. Your files at the top
+    of a drive (a USB stick, E:\\) has no "beside", and Your files as the home folder has a "beside" that can't be
+    written to (/Users), so the saved folder goes in the home folder then. That can be inside Your files, so the
+    sync skips this one folder (library/myfiles.py)."""
     files_dir = os.path.abspath(files_dir)
     parent = os.path.dirname(files_dir)
-    if parent == files_dir or os.path.ismount(files_dir):
+    if parent == files_dir or os.path.ismount(files_dir) or not _can_make(os.path.join(parent, FOLDER_NAME)):
         parent = os.path.expanduser("~")
     folder = os.path.join(parent, FOLDER_NAME)
     # Your files is a folder with this name: not inside it. Mac and Windows disks ignore case in names.
     return folder + " 2" if folder.lower() == files_dir.lower() else folder
+
+
+def _can_make(folder):
+    """folder is there, or the nearest folder above it that is there can be written to."""
+    if os.path.isdir(folder):
+        return True
+    while not os.path.isdir(folder) and os.path.dirname(folder) != folder:
+        folder = os.path.dirname(folder)
+    return os.access(folder, os.W_OK)
 
 
 def _clean(text, limit):
