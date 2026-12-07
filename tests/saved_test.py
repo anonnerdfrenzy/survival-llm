@@ -68,6 +68,9 @@ check("the saved folder is beside Your files, not inside it",
       os.path.dirname(folder) == os.path.dirname(files) and not folder.startswith(files + os.sep)
       and os.path.basename(folder) == "Survival LLM Saved Articles", folder)
 check("a trailing slash on the files folder changes nothing", saved.folder_for(files + os.sep) == folder)
+same = os.path.join(TMP, "x", "Survival LLM Saved Articles")
+check("Your files named like the saved folder: saves still go beside it, not into it",
+      saved.folder_for(same) != same and os.path.dirname(saved.folder_for(same)) == os.path.dirname(same))
 root = os.path.abspath(os.sep)
 check("Your files at the top of a drive: the saved folder goes in the home folder",
       saved.folder_for(root) == os.path.join(os.path.expanduser("~"), "Survival LLM Saved Articles"), saved.folder_for(root))

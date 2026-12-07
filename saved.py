@@ -22,7 +22,8 @@ def folder_for(files_dir):
     parent = os.path.dirname(files_dir)
     if parent == files_dir or os.path.ismount(files_dir):
         parent = os.path.expanduser("~")
-    return os.path.join(parent, FOLDER_NAME)
+    folder = os.path.join(parent, FOLDER_NAME)
+    return folder + " 2" if folder == files_dir else folder  # Your files is a folder with this name: not inside it
 
 
 def _clean(text, limit):

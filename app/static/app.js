@@ -1090,6 +1090,53 @@ function showRemembered(el, ev) {
 }
 
 // ---------- reader ----------
+// The toolbar row above the article (Back, the save buttons) shows only while one of its buttons does.
+function readerTools() {
+  const buttons = [...document.querySelectorAll("#reader-tools .reader-buttons > *")];
+  $("reader-tools").hidden = !buttons.some((b) => !b.hidden) && $("reader-note").hidden;
+}
+// The library article open in the reader ({id: its passage, docId}), for the save buttons; null for results or a file
+// of the person's own (already on this computer).
+let openDoc = null;
+function setOpenDoc(doc) {
+  openDoc = doc;
+  $("reader-save").hidden = !doc;
+  readerTools();
+}
+async function saveArticle() {
+  if (!openDoc) return;
+  const doc = openDoc, btn = $("reader-save");
+  btn.disabled = true;
+  readerNote("Saving…");
+  let out = {}, ok = false;
+  try {
+    const resp = await api("/api/save", { method: "POST", body: JSON.stringify({ id: doc.id, doc_id: doc.docId }) });
+    out = await resp.json().catch(() => ({}));
+    ok = resp.ok;
+  } catch (err) {
+    if (err instanceof StaleTab) { readerNote(); btn.disabled = false; return; }
+  }
+  btn.disabled = false;
+  if (openDoc !== doc) return;  // another article opened meanwhile
+  if (!ok) { announce(readerNote(out.error || "Couldn't save. Is Survival LLM still running?", true).textContent); return; }
+  const note = readerNote(`${out.already ? "Already saved" : "Saved"} as “${out.name}” in ${out.folder}. `);
+  const open = document.createElement("button");
+  open.type = "button";
+  open.className = "link";
+  open.textContent = "Open folder";
+  open.onclick = () => api("/api/saved/open", { method: "POST", body: "{}" }).catch(() => {});
+  note.append(open);
+  announce(note.textContent);
+}
+// One line under the toolbar buttons, for what a button just did; "" clears it.
+function readerNote(text = "", error = false) {
+  const note = $("reader-note");
+  note.textContent = text;
+  note.classList.toggle("error", error);
+  note.hidden = !text;
+  readerTools();
+  return note;
+}
 function showReader(opener) {
   if (opener) lastFocus = opener;
   els.reader.hidden = false;
@@ -1104,6 +1151,8 @@ function hideReader() {
 async function openArticle(id, how = "This matched the search", opener = null) {
   const request = ++readerRequest;
   showReader(opener);
+  readerNote();
+  setOpenDoc(null);
   els.readerBody.innerHTML = `<p class="meta">Opening…</p>`;
   let doc;
   try {
@@ -1115,6 +1164,7 @@ async function openArticle(id, how = "This matched the search", opener = null) {
     return;
   }
   if (request !== readerRequest) return;  // a newer source was opened meanwhile
+  setOpenDoc(doc.source === "Your files" ? null : { id: doc.focus, docId: doc.doc_id });
   let html = `<div class="doc-head"><h2 id="doc-title" tabindex="-1">${esc(doc.title)}</h2>
     <div class="src-line">${esc(doc.source)}${doc.official ? ' <span class="official" title="Published by a government or health agency. They do not endorse this app.">Official</span>' : ""}${doc.url ? " · " + esc(doc.url) : ""}</div>
     ${doc.license ? `<div class="src-line license">License: ${linkify(doc.license)}</div>` : ""}</div>`;
@@ -1135,6 +1185,8 @@ async function openArticle(id, how = "This matched the search", opener = null) {
 async function searchLibrary(q) {
   const request = ++readerRequest;
   showReader(els.search);
+  setOpenDoc(null);
+  readerNote();
   els.readerBody.innerHTML = `<p class="meta">Searching…</p>`;
   let results = [];
   try { results = (await (await api(`/api/search?q=${encodeURIComponent(q)}`)).json()).results; } catch { /* below */ }
@@ -1183,6 +1235,7 @@ lengthNote();
 els.searchForm.onsubmit = (e) => { e.preventDefault(); if (els.search.value.trim()) searchLibrary(els.search.value.trim()); };
 els.libraryBtn.onclick = () => { showReader(els.libraryBtn); els.search.focus(); };
 $("close-reader").onclick = hideReader;
+$("reader-save").onclick = saveArticle;
 els.reader.onkeydown = (e) => { if (e.key === "Escape") hideReader(); };
 $("new-chat").onclick = () => { newChat(); els.input.focus(); };
 $("model-btn").onclick = openModels;

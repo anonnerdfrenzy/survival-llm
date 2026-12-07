@@ -41,6 +41,7 @@ from urllib.parse import parse_qs, urlparse
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from core import HOST, capabilities, chat_events, installed_models, system_prompt, trim  # noqa: E402
+import saved  # noqa: E402
 from library import myfiles, search  # noqa: E402
 from memory import MAX_CHARS as MEMORY_MAX, Memory, parse as parse_notes, prompt_section, size as notes_size  # noqa: E402
 from library.search import DB_PATH, LIB, TOPICS, Library  # noqa: E402
@@ -1785,6 +1786,11 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/myfiles/open":
             open_folder(MY_DIR)
             return self._send(200, {"ok": True})
+        if url.path == "/api/save":  # keep a copy of a library article as a text file (id: one of its passages)
+            return self._save(body)
+        if url.path == "/api/saved/open":  # show the saved articles in Finder or Explorer, to copy to a USB stick
+            open_folder(saved.folder_for(MY_DIR))
+            return self._send(200, {"ok": True})
         if url.path == "/api/new":
             check_my_files()  # picks up files put straight into the folder
             conversations.pop(body.get("conversation"), None)
@@ -1950,6 +1956,33 @@ class Handler(BaseHTTPRequestHandler):
         if old:
             reply["replaced"] = my_name(old)
         return self._send(200, reply)
+
+    def _save(self, body):
+        """Save the article holding passage body["id"] beside Your files. The page sends only the id: the server reads
+        the text and makes the file name. Computed at each save, the folder follows Your files when it moves."""
+        try:
+            pid = int(body.get("id"))
+        except (TypeError, ValueError, OverflowError):
+            return self._send(400, {"error": "Which article? (no id)"})
+        if pid >= myfiles.ID_OFFSET:
+            return self._send(400, {"error": "This is one of your own files, so it's already on this computer."})
+        lib = library()
+        try:
+            doc = lib.document(pid) if lib and pid > 0 else None
+        except OSError:  # the library's text files are gone: a drive unplugged, most likely
+            return self._send(503, {"error": "Couldn't read the library. If it's on a drive, plug the drive in."})
+        if not doc:
+            return self._send(404, {"error": "That article isn't in the library now."})
+        if "doc_id" in body and body["doc_id"] != doc["doc_id"]:  # ids are per library: it changed since the page opened it
+            return self._send(409, {"error": "The library changed since this article opened. Open it again, then save."})
+        folder = saved.folder_for(MY_DIR)
+        try:
+            path, already = saved.save(folder, doc)
+        except FileExistsError:  # a file has the folder's name
+            return self._send(500, {"error": f"Couldn't save: {folder} is a file, not a folder. Rename it and try again."})
+        except OSError as exc:
+            return self._send(500, {"error": save_failed(exc, folder)})
+        return self._send(200, {"path": path, "name": os.path.basename(path), "folder": folder, "already": already})
 
     def _chat(self, body):
         model, question = body.get("model"), (body.get("message") or "").strip()
