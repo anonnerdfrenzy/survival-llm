@@ -36,7 +36,13 @@ const profile = document.querySelector('meta[name="profile"]')?.content || "";
 const stored = (key) => (profile && !profile.startsWith("{{") ? `${profile}:${key}` : key);
 function remember(key, value) { try { localStorage.setItem(stored(key), value); } catch { /* private window */ } }
 function recall(key) { try { return localStorage.getItem(stored(key)); } catch { return null; } }
-function announce(text) { els.announce.textContent = ""; setTimeout(() => { els.announce.textContent = text; }, 50); }
+// Says text through a screen reader without moving focus. An open window makes the rest of the page inert, and a
+// screen reader does not speak a change out there, so each window has its own region and the open one is used.
+function announce(text) {
+  const region = document.querySelector("dialog[open] .announce") || els.announce;
+  region.textContent = "";
+  setTimeout(() => { region.textContent = text; }, 50);
+}
 
 // Server-sent events from a POST response body (": tick" heartbeat lines are ignored).
 async function* events(resp) {
@@ -257,6 +263,8 @@ function warm(model) {
 // A second click confirms. (A browser confirm box looks out of place in the app window: "127.0.0.1 says".)
 // The question stays on the button until the person answers it or leaves it. No timer takes it away: someone who
 // reads slowly, or uses a screen reader, needs longer than a few seconds. One question waits at a time.
+// The question is written on the button itself, so this is only for a button that no redraw replaces or rewrites.
+// A button on a screen that redraws uses arm.
 let leave = null;  // puts the waiting button back to its own label
 function leaveConfirm() {
   const back = leave;
@@ -264,17 +272,14 @@ function leaveConfirm() {
   back?.();
 }
 function confirmClick(btn, prompt) {
-  if (!btn) return true;
   if (btn.dataset.armed) { leaveConfirm(); return true; }
   leaveConfirm();
-  const original = btn.textContent, name = btn.getAttribute("aria-label");
+  const original = btn.textContent;
   btn.dataset.armed = "1";
   btn.textContent = prompt;
-  if (name) btn.setAttribute("aria-label", prompt);  // a fixed spoken name would hide the question from a screen reader
   leave = () => {
     delete btn.dataset.armed;
     btn.textContent = original;
-    if (name) btn.setAttribute("aria-label", name);
   };
   announce(prompt);
   return false;
@@ -295,14 +300,23 @@ const leaveOnKey = (e) => {
   }  // else a redraw already took the waiting button away, and Esc does what it normally does
   leaveConfirm();
 };
+// The second click has to be a choice. The second half of a double-click, and an Enter or Space key held down until
+// it repeats, would answer the question before the person has read it, so neither counts as the second click.
+const tooSoon = (e) => {
+  if (!e.target.closest?.("[data-armed]")) return;
+  if (e.type === "click" ? e.detail < 2 : !(e.repeat && (e.key === "Enter" || e.key === " "))) return;
+  e.preventDefault();
+  e.stopPropagation();
+};
+document.addEventListener("click", tooSoon, true);
+document.addEventListener("keydown", tooSoon, true);
 document.addEventListener("click", leaveIfElsewhere, true);
 document.addEventListener("keydown", leaveOnKey, true);
 document.addEventListener("keyup", leaveOnKey, true);
 
-function selectModel(model, btn = null) {
+function selectModel(model) {
   if (model === currentModel) { els.dialog.close(); return; }
   const chatting = els.messages.querySelector(".msg.user");
-  if (chatting && !confirmClick(btn, "Starts a new chat: click again")) return;
   currentModel = model;
   remember("model", model);
   warm(model);
@@ -313,10 +327,20 @@ function selectModel(model, btn = null) {
   announce(`Now using ${nameOf(model)}.`);
 }
 
+// "Use this" in the models window. A switch in the middle of a chat starts a new chat, so it asks first. The list
+// redraws on each status check while a download runs, so the question is kept with arm, not on the button itself.
+const USE_QUESTION = "Starts a new chat: click again";
+const useLabel = (model, current) => (current ? "In use" : isArmed(`use:${model}`) ? USE_QUESTION : "Use this");
+function useModel(model) {
+  const key = `use:${model}`;
+  if (!els.messages.querySelector(".msg.user") || isArmed(key)) { leaveConfirm(); selectModel(model); }
+  else arm(key, USE_QUESTION, renderModels);
+}
+
 // One row per catalog model (download / use), plus any other installed models.
 function modelRows(container, { onlyFitting = false } = {}) {
   const sig = JSON.stringify([state.catalog, state.downloads, state.models, state.machine, state.disk_free_gb,
-    currentModel, onlyFitting]);
+    currentModel, onlyFitting, armedKey]);
   if (container.dataset.sig === sig) return;  // unchanged: keep the buttons a click or keyboard focus is on
   container.dataset.sig = sig;
   const hadFocus = container.contains(document.activeElement);
@@ -339,13 +363,15 @@ function modelRows(container, { onlyFitting = false } = {}) {
       </div><div class="mr-action"></div>`;
     const action = row.querySelector(".mr-action");
     const button = (label, cls, onclick, disabled = false) => {
-      const b = document.createElement("button");
+      const b = document.createElement("button"), asking = label === USE_QUESTION;
       b.type = "button"; b.className = cls; b.textContent = label; b.disabled = disabled; b.onclick = onclick;
-      b.setAttribute("aria-label", `${label}: ${c.name}`);
+      // While it asks, the question is the whole spoken name: the model's name after it would bury the question.
+      b.setAttribute("aria-label", asking ? label : `${label}: ${c.name}`);
+      if (asking) b.dataset.armed = "1";
       action.appendChild(b);
     };
     if (c.installed) {
-      button(current ? "In use" : "Use this", current ? "ghost" : "primary", (e) => selectModel(c.model, e.currentTarget), current);
+      button(useLabel(c.model, current), current ? "ghost" : "primary", () => useModel(c.model), current);
     } else if (job && ["starting", "downloading"].includes(job.status)) {
       const pct = job.total ? Math.round((job.completed / job.total) * 100) : 0;
       action.innerHTML = `<progress max="100" value="${pct}" aria-label="Downloading ${esc(c.name)}"></progress>
@@ -367,15 +393,15 @@ function modelRows(container, { onlyFitting = false } = {}) {
   if (others.length && !onlyFitting) {
     next.appendChild(Object.assign(document.createElement("div"), { className: "group-title", textContent: "Other models on this computer" }));
     for (const m of others) {
-      const current = m.model === currentModel;
+      const current = m.model === currentModel, label = useLabel(m.model, current);
       const row = document.createElement("div");
       row.className = "model-row" + (current ? " current" : "");
       row.dataset.key = m.model;
       row.innerHTML = `<div class="mr-main"><div class="mr-title">${esc(m.name)}
         ${current ? '<span class="badge inuse">In use</span>' : ""}</div>
         <div class="mr-meta">${m.tested ? "Another copy of a model listed above." : "Not tested with Survival LLM; answers may be worse."}</div></div>
-        <div class="mr-action"><button type="button" class="ghost" ${current ? "disabled" : ""}>${current ? "In use" : "Use this"}</button></div>`;
-      row.querySelector("button").onclick = (e) => selectModel(m.model, e.currentTarget);
+        <div class="mr-action"><button type="button" class="ghost"${label === USE_QUESTION ? " data-armed" : ""}${current ? " disabled" : ""}>${label}</button></div>`;
+      row.querySelector("button").onclick = () => useModel(m.model);
       next.appendChild(row);
     }
   }
@@ -1351,7 +1377,7 @@ const FILE_TYPES = [".pdf", ".docx", ".odt", ".epub", ".html", ".htm", ".txt", "
 const CANT_READ = "Survival LLM can't read this kind of file. It reads PDF, Word, EPUB, web pages and text files.";
 const filesDialog = $("files-dialog");
 let myFiles = null;        // last /api/myfiles
-let filesTimer = null, filesSig = "", filesChecks = 0, adding = 0;
+let filesTimer = null, filesChecks = 0, adding = 0;
 let fileNotes = [];        // what happened to the files just added or removed: {text, error}
 let addedNames = [];       // files added since the window opened, reported in one line
 let fileAsks = [];         // files whose name is taken, waiting for Replace it or Keep both: {file, name}
@@ -1362,7 +1388,6 @@ const trashName = () => (state?.machine.os === "Windows" ? "Recycle Bin" : "Tras
 function openFiles() {
   fileNotes = [];
   addedNames = [];
-  filesSig = "";
   if (!filesDialog.open) filesDialog.showModal();
   refreshFiles(true);
 }
@@ -1378,34 +1403,35 @@ async function refreshFiles(check = false) {
 
 function renderFiles() {
   const f = myFiles || { items: [] };
-  $("files-status").textContent = adding ? `Adding ${adding === 1 ? "a file" : `${adding} files`}…`
+  // The status line and the notes are read out when they change (aria-live). Writing the same text again could make
+  // a screen reader repeat it, so each is written only when it differs.
+  const status = adding ? `Adding ${adding === 1 ? "a file" : `${adding} files`}…`
     : f.busy && f.doing ? `Reading ${f.doing} (${f.done + 1} of ${f.total})… Big files take a minute or two.` : "";
+  if ($("files-status").textContent !== status) $("files-status").textContent = status;
   const added = addedNames.length > 3 ? `${addedNames.slice(0, 3).join(", ")} and ${addedNames.length - 3} more` : addedNames.join(", ");
-  $("files-notes").innerHTML = (added ? `<p class="meta">Added ${esc(added)}.</p>` : "")
-    + fileNotes.map((n) => `<p class="${n.error ? "error" : "meta"}">${esc(n.text)}</p>`).join("");
+  redraw($("files-notes"), (added ? `<p class="meta">Added ${esc(added)}.</p>` : "")
+    + fileNotes.map((n) => `<p class="${n.error ? "error" : "meta"}">${esc(n.text)}</p>`).join(""), () => null);
   $("files-ask").hidden = !fileAsks.length;
   if (fileAsks.length) $("files-ask-text").textContent = `You already have a file called “${fileAsks[0].name}”. Replace it with this one?`;
   $("files-folder").textContent = f.folder
     ? `They're kept in ${f.folder}. Files you put in that folder, or change there, are picked up on their own.` : "";
-  const sig = JSON.stringify(f.items);
-  if (sig === filesSig) return;  // rebuilding the list would undo a half-confirmed Remove
-  filesSig = sig;
-  // Focus on a Remove button: after the rebuild it stays with the same file, or moves to the nearest file when that
-  // one was removed, or to Choose files when the list is empty.
-  const focused = document.activeElement?.closest?.("#files-list button");
-  const at = focused ? [...$("files-list").querySelectorAll("button")].indexOf(focused) : -1;
-  $("files-list").innerHTML = f.items.length ? f.items.map((it) => `<li>
+  const list = $("files-list");
+  const at = [...list.querySelectorAll("button")].indexOf(document.activeElement);
+  // Every row's button looks the same, so its spoken name says which file it is for.
+  const removeButton = (name) => (isArmed(`remove:${name}`)
+    ? `<button class="ghost" type="button" data-name="${esc(name)}" aria-label="${esc(removeQuestion(name))}" data-armed>${removeQuestion()}</button>`
+    : `<button class="ghost" type="button" data-name="${esc(name)}" aria-label="Remove: ${esc(name)}">Remove</button>`);
+  const html = f.items.length ? f.items.map((it) => `<li data-key="${esc(it.name)}">
       <div class="f-main"><div class="f-title">${esc(it.title || it.name)}</div>
         <div class="meta">${it.title && it.title !== it.name ? `${esc(it.name)} · ` : ""}${it.status === "ready" ? "Ready: the AI searches it" : "The AI can't search this one"}</div>
         ${it.error ? `<div class="error">${esc(it.error)}</div>` : ""}</div>
-      <button class="ghost" type="button" data-name="${esc(it.name)}">Remove</button></li>`).join("")
+      ${removeButton(it.name)}</li>`).join("")
     : `<li class="empty meta">No files yet.</li>`;
-  const removes = [...$("files-list").querySelectorAll("button[data-name]")];
-  for (const b of removes) b.onclick = () => removeFile(b.dataset.name, b);
-  if (focused) {
-    (removes.find((b) => b.dataset.name === focused.dataset.name) || removes[Math.min(at, removes.length - 1)]
-      || $("choose-files")).focus();
-  }
+  // A focused Remove button stays in place through a change to the list. When its file is gone, focus moves to the
+  // nearest file, or to Choose files when the list is empty.
+  const removes = () => [...list.querySelectorAll("button[data-name]")];
+  redraw(list, html, () => removes()[Math.min(at, removes().length - 1)] || $("choose-files"),
+    () => { for (const b of removes()) b.onclick = () => removeFile(b.dataset.name); });
 }
 
 async function sendFile(file, how = "") {  // how: "" (ask if the name is taken), "&keep=1" or "&replace=<name>"
@@ -1450,8 +1476,13 @@ async function answerAsk(how) {
   refreshFiles(true);
 }
 
-async function removeFile(name, btn) {
-  if (!confirmClick(btn, `Click again to move it to the ${trashName()}`)) return;
+// The list is rebuilt when a file changes (another one finishes being read), so the question is kept with arm.
+// The question on the button, and with a file name, the spoken form that says which file.
+const removeQuestion = (name = "") => `Click again to move it to the ${trashName()}${name ? `: ${name}` : ""}`;
+async function removeFile(name) {
+  const key = `remove:${name}`;
+  if (!isArmed(key)) { arm(key, removeQuestion(name), renderFiles); return; }
+  leaveConfirm();
   try {
     const resp = await api("/api/myfiles/remove", { method: "POST", body: JSON.stringify({ name }) });
     fileNotes.push(resp.ok ? { text: `Removed ${name}. It's in the ${trashName()} if you want it back.` }
@@ -1476,7 +1507,6 @@ $("files-move").onclick = async () => {
     ? "Survival LLM now searches the files in that folder. The files in the old folder stay where they were."
     : out.error || "Couldn't use that folder.";
   $("files-move-status").className = resp && !resp.ok ? "error" : "meta";
-  filesSig = "";
   refreshFiles(true);
 };
 $("ask-replace").onclick = () => answerAsk("replace");
