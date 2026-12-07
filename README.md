@@ -142,6 +142,8 @@ Without a built-in engine, the app uses an Ollama you have installed (`ollama se
 people, Sources lines), with a stand-in for the model: no Ollama or library needed. Run it after changing `memory.py` or
 `core.py`, and `evals/memory_eval.py --step MODEL ...` to see how real models do.
 
+The accessibility rules for the app's page, and how to check them, are in [ACCESSIBILITY.md](ACCESSIBILITY.md).
+
 ## Try changes as the Mac app
 
 ```bash

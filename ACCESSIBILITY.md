@@ -1,6 +1,6 @@
 # Accessibility
 
-A person who uses a keyboard, a screen reader, zoom or reduced motion must be able to do everything in Survival LLM that anyone else can do. This file sets the standard, the rules a change must meet, and how to check the app against them.
+A person who uses a keyboard, a screen reader, zoom or reduced motion should be able to do everything in Survival LLM that anyone else can do. This file names the standard the app aims for, the rules that follow from it, and how to check the app against them.
 
 ## Scope
 
@@ -18,7 +18,7 @@ Not covered: the words of library articles and AI answers (the app controls thei
 - AA is the level most laws and policies ask for. W3C does not recommend AAA for a whole site, because some content cannot meet every AAA rule.
 - WCAG alone does not prove that a screen reader can follow a streaming chat. Only a screen reader pass can check that, so the manual check has one.
 
-The app must work in each of these:
+The app is meant to work in each of these:
 
 | System | Web view | Screen reader |
 |---|---|---|
@@ -46,7 +46,7 @@ The areas have no rank. WCAG's levels set the order of work:
 
 ## Rules
 
-A new change must meet every Level A and AA rule. "Level" is the WCAG level, and the number is the WCAG success criterion.
+A new change should aim to meet the Level A and AA rules. Where it does not, say so in the change, so the gap is known. "Level" is the WCAG level, and the number is the WCAG success criterion.
 
 ### Visible
 
@@ -67,7 +67,7 @@ A new change must meet every Level A and AA rule. "Level" is the WCAG level, and
 |---|---|---|
 | Every action works with the keyboard, and focus never gets stuck | A | 2.1.1, 2.1.2 |
 | Nothing times out on the person. A "click again to confirm" stays until the person answers or leaves it | A | 2.2.1 |
-| Focus stays where the person put it. A redraw must not move it. When a control goes away, focus moves to a named place (the question box, the note that replaced it) | A | 2.4.3 |
+| Focus stays where the person put it. A redraw does not move it. When a control goes away, focus moves to a named place (the question box, the note that replaced it) | A | 2.4.3 |
 | Focus is always visible | AA | 2.4.7 |
 | Focus is never hidden under other content. While a panel covers the page, Tab stays in the panel | AA | 2.4.11 |
 | Click targets are 24 by 24 CSS px or more, or spaced as far apart | AA | 2.5.8 |
