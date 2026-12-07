@@ -1186,6 +1186,7 @@ async function searchLibrary(q) {
   let results = [];
   try { results = (await (await api(`/api/search?q=${encodeURIComponent(q)}`)).json()).results; } catch { /* below */ }
   if (request !== readerRequest) return;
+  readerMine = results.length > 0;  // "Nothing found" is not worth keeping from an article the answer points to
   els.readerBody.innerHTML = results.length
     ? `<p class="meta">${results.length} results for “${esc(q)}”</p>` + results.map((r) => `<button type="button" class="result" data-id="${r.id}">
         <span class="r-title">${esc(r.title)}</span><span class="r-src">${esc(r.source)}${r.official ? ' <span class="official" title="Published by a government or health agency. They do not endorse this app.">Official</span>' : ""}</span>
