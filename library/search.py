@@ -113,12 +113,24 @@ class Library:
         if not words:
             return []
         terms = ['"' + w.replace('"', "") + '"' for w in words]
+        topic = topic if topic and topic != "any" else None
+        # A topic limits the matches here, before the best 300 are kept. Limited afterwards, a topic's articles
+        # can all be among the ones left out, and the search comes back empty.
+        # Each match's topic is looked up by id: the library has no index from a topic to its passages.
+        in_topic = ("AND (SELECT s.topic FROM passages p JOIN docs d ON d.id = p.doc_id "
+                    "JOIN sources s ON s.id = d.source_id WHERE p.id = fts.rowid) = ? ") if topic else ""
+        # All words first; any word if that finds too little. When the topic has too little with all words, the
+        # whole library is searched instead: on real questions it found the article the model needed more often
+        # than any word inside the topic did.
+        tries = [(True, " ")] if topic else []
+        tries += [(False, " "), (False, " OR ")]
         hits = []
-        for joiner in (" ", " OR "):  # all words first; any word if that finds too little
+        for limited, joiner in tries:
             hits = self.db.execute(
-                "SELECT rowid, rank FROM fts WHERE fts MATCH ? AND rank MATCH 'bm25(4.0, 1.0)' "
-                "ORDER BY rank LIMIT 300", (joiner.join(terms),)).fetchall()
-            if len(hits) >= 3 or len(words) == 1:
+                "SELECT fts.rowid, rank FROM fts WHERE fts MATCH ? AND rank MATCH 'bm25(4.0, 1.0)' "
+                f"{in_topic if limited else ''}ORDER BY rank LIMIT 300",
+                (joiner.join(terms), *([topic] if limited else []))).fetchall()
+            if len(hits) >= 3 or (len(words) == 1 and (hits or not limited)):
                 break
         if not hits:
             return []
@@ -133,7 +145,7 @@ class Library:
         results, seen_docs, shown = [], set(), set()
         for pid in order:
             r = info[pid]
-            if r[1] in seen_docs or (topic and topic != "any" and r[4] != topic):
+            if r[1] in seen_docs:
                 continue
             seen_docs.add(r[1])
             body = self._read_bytes(r[5], r[9], r[10]).split(b"\n\n", 1)[-1]  # the article without its title header
