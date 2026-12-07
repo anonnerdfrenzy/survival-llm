@@ -1124,7 +1124,7 @@ let readerMine = false;
 let keptResults = null;
 function keepResults(fromQuery, id) {
   keptResults = fromQuery === null ? null
-    : { nodes: [...els.readerBody.childNodes], scroll: els.readerBody.scrollTop, query: fromQuery, id };
+    : { nodes: [...els.readerBody.childNodes], scroll: els.readerBody.scrollTop, id };
   const back = $("reader-back");
   back.hidden = !keptResults;
   if (keptResults) back.setAttribute("aria-label", `Back to results for “${fromQuery}”`);
