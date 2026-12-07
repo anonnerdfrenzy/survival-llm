@@ -1,9 +1,11 @@
 """Saved articles: a library article, or one passage of it, written as a text file the person keeps, to read without
-the app or copy to a USB stick. Standard library only. app/server.py reads the article and calls save()."""
+the app or copy to a USB stick. app/server.py reads the article and calls save()."""
 import datetime
 import os
 import re
 import uuid
+
+from memory import _write_file
 
 FOLDER_NAME = "Survival LLM Saved Articles"
 # Names Windows keeps for devices: a file called "CON.txt" or "nul.x.txt" can't be made there.
@@ -18,17 +20,12 @@ class Unreachable(OSError):
     """Your files isn't there and can't be made: its drive is unplugged, most likely."""
 
 
-def home_folder():
-    """The saved folder when it can't go beside Your files. It is the only one that can be inside Your files (Your
-    files is the home folder), so the sync of Your files skips it (app/server.py) without looking at the disk."""
-    return os.path.join(os.path.expanduser("~"), FOLDER_NAME)
-
-
 def folder_for(files_dir):
     """The saved folder: beside Your files, never inside it when that can be helped. The Your files sync reads every
     subfolder, and a copy there would rank above the Official sources and show twice in search. Your files at the top
     of a drive (a USB stick, E:\\) has no "beside", and Your files as the home folder has a "beside" that can't be
-    written to (/Users), so the saved folder goes in the home folder then. Your files on a drive that isn't plugged
+    written to (/Users), so the saved folder goes in the home folder then. That can be inside Your files, so the
+    sync of Your files skips folders with this name (app/server.py). Your files on a drive that isn't plugged
     in raises Unreachable instead: saves would land in the home folder now and beside Your files later, in two
     places."""
     files_dir = os.path.abspath(files_dir)
@@ -177,17 +174,5 @@ def save(folder, doc, passage=None, today=None):
             pass  # something else under that name: try the next one
     else:
         raise OSError(f"too many saved files named {base}")
-    # A temporary file, then a rename: a full disk leaves no half-written article behind. A plain open, not
-    # tempfile: that makes a file only this account can read, and a saved article is for handing to others.
-    tmp = path + ".tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            f.write(content)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
+    _write_file(path, content)  # all at once: a full disk or a power cut leaves no half-written article
     return path, False

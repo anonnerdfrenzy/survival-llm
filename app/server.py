@@ -250,9 +250,8 @@ def sync_my_files():
     """Bring the index of their files up to date with the folder; if it changed, open chats see it from the next
     question (the instructions list what the AI can search)."""
     # The saved folder can be inside Your files (Your files is the home folder): its copies of library articles
-    # would show as second results, above the Official sources. Not folder_for(): on Windows its write check writes
-    # a test file, and the sync runs about every 30 seconds.
-    if not myfiles.sync(MY_DIR, MY_DB, skip=saved.home_folder()):
+    # would show as second results, above the Official sources. Skipped by name, so the sync needs no disk check.
+    if not myfiles.sync(MY_DIR, MY_DB, skip=saved.FOLDER_NAME):
         return
     lib_version[0] += 1
     refresh_prompts()
@@ -1984,8 +1983,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(500, {"error": f"Couldn't save: {folder} is a file, not a folder. Rename it and try again."})
         except OSError as exc:
             return self._send(500, {"error": save_failed(exc, folder)})
+        heading, number = passage[:2] if passage else (None, None)
         return self._send(200, {"path": path, "name": os.path.basename(path), "folder": folder, "already": already,
-                                "heading": passage[0] if passage else None, "number": passage[1] if passage else None})
+                                "heading": heading, "number": number})
 
     def _chat(self, body):
         model, question = body.get("model"), (body.get("message") or "").strip()

@@ -155,7 +155,7 @@ def items(db_path):
 def sync(folder, db_path, skip=None):
     """Read new or changed files in folder and drop the ones that left it. Returns True if the index changed.
     If a sync is already running, it looks at the folder again when it finishes, instead of running twice.
-    skip: a folder inside folder to leave out."""
+    skip: the name of folders to leave out, at any depth (case ignored)."""
     if not _lock.acquire(blocking=False):
         _again.set()
         return False
@@ -184,14 +184,9 @@ def sync(folder, db_path, skip=None):
 
 def _on_disk(folder, skip=None):
     found = {}
-    top = os.path.abspath(folder)
-    # Compared as real paths: folder and skip can name one place two ways (a link, a home folder at /var/home).
-    # Mac and Windows disks ignore case in names.
-    real_top = os.path.realpath(top)
-    skip = os.path.realpath(skip).lower() if skip else None
-    for root, dirs, files in os.walk(top):
-        real_root = real_top + root[len(top):]  # os.walk doesn't go through links, so below top nothing else resolves
-        dirs[:] = [d for d in dirs if not d.startswith(".") and os.path.join(real_root, d).lower() != skip]
+    skip = skip.lower() if skip else None  # Mac and Windows disks ignore case in names
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d.lower() != skip]
         for name in files:
             if IGNORED.search(name):
                 continue

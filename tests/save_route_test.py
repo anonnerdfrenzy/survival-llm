@@ -3,6 +3,7 @@ beside Your files, never inside it, holds the article's header and text, and isn
 No Ollama: a tiny library is built in a temporary folder, and the server runs on a free port.
 
 Usage: .venv/bin/python tests/save_route_test.py"""
+import contextlib
 import json
 import os
 import sys
@@ -77,7 +78,6 @@ lib = server.library()
 parts = lib.document(lib.search("burn")[0]["id"])["parts"]
 ids = [p["id"] for p in parts]
 check("the test article has several passages", len(ids) >= 3, ids)
-
 
 
 def probes_during_sync():
@@ -166,58 +166,49 @@ names = [i["name"] for i in myfiles.items(server.MY_DB)]
 check("Your files is the home folder: its sync leaves out the home folder's saved articles", names == ["well.txt"], names)
 server.sync_my_files()  # back to the test's own Your files
 
+
+
+@contextlib.contextmanager
+def read_only_with(files, home, locked):
+    """Your files at files, the home folder at home, and the folder locked made and read-only, for the block."""
+    os.makedirs(locked)
+    os.chmod(locked, 0o555)
+    try:
+        with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
+            server.MY_DIR = files
+            yield
+    finally:
+        server.MY_DIR = FILES
+        os.chmod(locked, 0o755)
+
+
 # Windows doesn't refuse a write by a folder's mode, and root may write anywhere.
 if os.name != "nt" and os.geteuid() != 0:
     # Your files on a drive that isn't plugged in: it isn't there, and nothing above it can be written to.
     volumes = os.path.join(TMP, "Volumes")
-    os.makedirs(volumes)
-    os.chmod(volumes, 0o555)
     elsewhere = os.path.join(TMP, "home-unplugged")
-    try:
-        with mock.patch.dict(os.environ, {"HOME": elsewhere, "USERPROFILE": elsewhere}):
-            server.MY_DIR = os.path.join(volumes, "USB", "Survival LLM Files")
-            code, out = post("/api/save", {"id": ids[0]})
-            open_code, open_out = post("/api/saved/open", {})
-    finally:
-        server.MY_DIR = FILES
-        os.chmod(volumes, 0o755)
+    with read_only_with(os.path.join(volumes, "USB", "Survival LLM Files"), elsewhere, volumes):
+        code, out = post("/api/save", {"id": ids[0]})
+        open_code, open_out = post("/api/saved/open", {})
     check("Your files on an unplugged drive: 503, saying to plug it in, and no save in the home folder instead",
           code == 503 and "plug the drive in" in out.get("error", "") and not os.path.exists(elsewhere), (code, out))
     check("Open folder then: 503, nothing opened", open_code == 503 and opened == [SAVED], (open_code, open_out, opened))
 
     # The saved folder beside Your files is there but read-only: the save goes to the home folder, and says so.
-    ro_files = os.path.join(TMP, "ro", "Survival LLM Files")
-    ro_saved = os.path.join(TMP, "ro", "Survival LLM Saved Articles")
     ro_home = os.path.join(TMP, "ro-home")
-    os.makedirs(ro_files)
-    os.makedirs(ro_saved)
-    os.chmod(ro_saved, 0o555)
-    try:
-        with mock.patch.dict(os.environ, {"HOME": ro_home, "USERPROFILE": ro_home}):
-            server.MY_DIR = ro_files
-            code, out = post("/api/save", {"id": ids[0]})
-    finally:
-        server.MY_DIR = FILES
-        os.chmod(ro_saved, 0o755)
+    with read_only_with(os.path.join(TMP, "ro", "Survival LLM Files"), ro_home,
+                        os.path.join(TMP, "ro", "Survival LLM Saved Articles")):
+        code, out = post("/api/save", {"id": ids[0]})
     home_saved = os.path.join(ro_home, "Survival LLM Saved Articles")
     check("a read-only saved folder beside Your files: saved in the home folder, and the answer names it",
           code == 200 and out.get("folder") == home_saved and os.path.dirname(out.get("path", "")) == home_saved,
           (code, out))
 
     # Your files in the home folder, and the saved folder there read-only: nowhere else to go, a plain message.
-    h_files = os.path.join(TMP, "h-ro", "Survival LLM Files")
-    h_saved = os.path.join(TMP, "h-ro", "Survival LLM Saved Articles")
-    os.makedirs(h_files)
-    os.makedirs(h_saved)
-    os.chmod(h_saved, 0o555)
     home = os.path.join(TMP, "h-ro")
-    try:
-        with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
-            server.MY_DIR = h_files
-            code, out = post("/api/save", {"id": ids[0]})
-    finally:
-        server.MY_DIR = FILES
-        os.chmod(h_saved, 0o755)
+    h_saved = os.path.join(home, "Survival LLM Saved Articles")
+    with read_only_with(os.path.join(home, "Survival LLM Files"), home, h_saved):
+        code, out = post("/api/save", {"id": ids[0]})
     check("the saved folder in the home folder is read-only: 500, naming the folder and that it can't be written to",
           code == 500 and h_saved in out.get("error", "") and "can't be written to" in out.get("error", "")
           and not os.listdir(h_saved), (code, out))

@@ -145,12 +145,12 @@ if MODES_REFUSE:  # and Windows takes the home folder from USERPROFILE
         os.chmod(TMP, 0o755)
     check("Your files is the home folder and nothing beside it can be written to: the saved folder is inside it",
           got == inside, got)
-found = sorted(myfiles._on_disk(mine, inside))
+found = sorted(myfiles._on_disk(mine, saved.FOLDER_NAME))
 check("the sync of Your files skips the saved folder inside it, and nothing else", found == ["notes/well.txt"], found)
 if os.name != "nt":  # making a link needs extra rights on Windows
     link = os.path.join(TMP, "link-to-inside")
     os.symlink(mine, link)
-    found = sorted(myfiles._on_disk(link, inside))
+    found = sorted(myfiles._on_disk(link, saved.FOLDER_NAME))
     check("Your files and the home folder named two ways (one through a link): the saved folder is still skipped",
           found == ["notes/well.txt"], found)
 
@@ -243,7 +243,7 @@ try:
     check("a folder that can't be made raises OSError", False)
 except OSError:
     check("a folder that can't be made raises OSError", True)
-check("a failed save leaves no temporary file", not [n for n in os.listdir(folder) if n.endswith(".tmp")],
+check("a failed save leaves no temporary file", not [n for n in os.listdir(folder) if n.endswith((".tmp", ".part"))],
       os.listdir(folder))
 
 print(f"\n{'FAILED: ' + ', '.join(FAILS) if FAILS else 'all saved-file checks passed'}")

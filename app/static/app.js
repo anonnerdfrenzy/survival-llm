@@ -1127,9 +1127,10 @@ async function saveArticle(e) {
     out = await resp.json().catch(() => ({}));
     ok = resp.ok;
   } catch (err) {
-    if (err instanceof StaleTab) { readerNote(); btn.disabled = false; return; }
+    if (err instanceof StaleTab) { readerNote(); return; }
+  } finally {
+    btn.disabled = false;
   }
-  btn.disabled = false;
   if (openDoc !== doc) return;  // another article opened meanwhile
   if (!ok) { announce(readerNote(out.error || "Couldn't save. Is Survival LLM still running?", true).textContent); return; }
   const what = passage ? ` passage ${out.number}${out.heading ? ` (under “${out.heading}”)` : ""}` : "";
