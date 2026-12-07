@@ -1139,7 +1139,17 @@ async function saveArticle(e) {
   open.type = "button";
   open.className = "link";
   open.textContent = "Open folder";
-  open.onclick = () => api("/api/saved/open", { method: "POST", body: "{}" }).catch(() => {});
+  open.onclick = async () => {
+    let error = "Couldn't open the folder. Is Survival LLM still running?";
+    try {
+      const resp = await api("/api/saved/open", { method: "POST", body: "{}" });
+      if (resp.ok) return;
+      error = (await resp.json().catch(() => ({}))).error || error;
+    } catch (err) {
+      if (err instanceof StaleTab) return;
+    }
+    announce(readerNote(error, true).textContent);
+  };
   note.append(open);
   announce(note.textContent);
 }
@@ -1247,7 +1257,7 @@ async function openArticle(id, how = "This matched the search", opener = null) {
     ${doc.license ? `<div class="src-line license">License: ${linkify(doc.license)}</div>` : ""}</div>`;
   for (const part of doc.parts) {
     const cited = part.id === doc.focus;
-    const hint = cited && !mine ? `<div class="pick-hint">To save a different passage, click it, then Save selected passage.</div>` : "";
+    const hint = cited && !mine && doc.parts.length > 1 ? `<div class="pick-hint">To save a different passage, click it, then Save selected passage.</div>` : "";
     html += `<section class="${cited ? "cited" : ""}" data-id="${part.id}">${copyButton("Copy this passage")}${cited ? `<div class="cited-label">${esc(how)}</div>${hint}` : ""}${md(part.text)}</section>`;
   }
   els.readerBody.innerHTML = html;

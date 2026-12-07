@@ -222,6 +222,16 @@ code, out = post("/api/save", {"id": ids[0]})
 check("a folder that can't be written: a plain message, no traceback", code == 500 and out.get("error", "").startswith(
     "Couldn't save") and "Traceback" not in out["error"], (code, out))
 
+
+def no_folder(path):
+    raise FileExistsError(17, "File exists", path)
+
+
+with mock.patch.object(server, "open_folder", no_folder):
+    code, out = post("/api/saved/open", {})
+check("Open folder where a file has the folder's name: 500 with a plain message, not a dropped connection",
+      code == 500 and out.get("error", "").startswith("Couldn't open"), (code, out))
+
 httpd.shutdown()
 print(f"\n{'FAILED: ' + ', '.join(FAILS) if FAILS else 'all save-route checks passed'}")
 sys.exit(1 if FAILS else 0)

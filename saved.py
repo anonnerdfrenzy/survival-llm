@@ -3,9 +3,14 @@ the app or copy to a USB stick. app/server.py reads the article and calls save()
 import datetime
 import os
 import re
+import threading
 import uuid
 
 from memory import _write_file
+
+# The server answers each request on its own thread: two saves at once would pick the same free name, and
+# _write_file's one ".part" name per file would collide.
+_saving = threading.Lock()
 
 FOLDER_NAME = "Survival LLM Saved Articles"
 # Names Windows keeps for devices: a file called "CON.txt" or "nul.x.txt" can't be made there.
@@ -123,7 +128,13 @@ def passage(doc, part_id):
             run = i if run is None else run
             size += len(lines[i].strip())
     top = next((i for i in range(best, -1, -1) if levels[i]), None)
-    return ("" if top is None else _HEADING.match(lines[top]).group(2)), number, body
+    return ("" if top is None else _plain(_HEADING.match(lines[top]).group(2))), number, body
+
+
+def _plain(heading):
+    """A heading as inline() in app.js shows it: no code ticks, bold or italic stars, or link addresses."""
+    heading = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", r"\1", heading)
+    return re.sub(r"\s+", " ", heading.replace("`", "").replace("*", "")).strip()
 
 
 def text(doc, passage=None, today=None):
@@ -162,17 +173,18 @@ def save(folder, doc, passage=None, today=None):
     heading, number = passage[:2] if passage else ("", 0)
     base = file_name(doc["title"], doc["source"], heading, folder, number)[:-4]
     os.makedirs(folder, exist_ok=True)
-    for n in range(1, 1000):
-        path = os.path.join(folder, base + (f" ({n})" if n > 1 else "") + ".txt")
-        try:
-            with open(path, encoding="utf-8", newline="") as f:  # as written: a "\r" in the text stays a "\r"
-                if _body(f.read()) == want:
-                    return path, True
-        except FileNotFoundError:
-            break
-        except (IsADirectoryError, PermissionError, UnicodeDecodeError):
-            pass  # something else under that name: try the next one
-    else:
-        raise OSError(f"too many saved files named {base}")
-    _write_file(path, content)  # all at once: a full disk or a power cut leaves no half-written article
+    with _saving:
+        for n in range(1, 1000):
+            path = os.path.join(folder, base + (f" ({n})" if n > 1 else "") + ".txt")
+            try:
+                with open(path, encoding="utf-8", newline="") as f:  # as written: a "\r" in the text stays a "\r"
+                    if _body(f.read()) == want:
+                        return path, True
+            except FileNotFoundError:
+                break
+            except (IsADirectoryError, PermissionError, UnicodeDecodeError):
+                pass  # something else under that name: try the next one
+        else:
+            raise OSError(f"too many saved files named {base}")
+        _write_file(path, content)  # all at once: a full disk or a power cut leaves no half-written article
     return path, False

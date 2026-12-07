@@ -1780,9 +1780,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._save(body)
         if url.path == "/api/saved/open":  # show the saved articles in Finder or Explorer, to copy to a USB stick
             try:
-                open_folder(saved.folder_for(MY_DIR))
+                folder = saved.folder_for(MY_DIR)
             except saved.Unreachable as exc:
                 return self._send(503, {"error": str(exc)})
+            try:
+                open_folder(folder)
+            except OSError as exc:  # it can't be made: a file has its name, or its folder is read-only
+                return self._send(500, {"error": f"Couldn't open {folder}: {getattr(exc, 'strerror', None) or exc}."})
             return self._send(200, {"ok": True})
         if url.path == "/api/new":
             check_my_files()  # picks up files put straight into the folder

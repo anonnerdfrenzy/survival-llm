@@ -6,6 +6,8 @@ import datetime
 import os
 import sys
 import tempfile
+import threading
+import time
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -177,6 +179,9 @@ check("a passage with a short tail of one section and all of the next: the next 
       saved.passage(TAIL, 2)[0] == "B" and saved.passage(TAIL, 2)[2].startswith("Short tail of A."), saved.passage(TAIL, 2)[0])
 CODE = {**DOC, "parts": [{"id": 1, "text": "## Setup\n\nRun:\n\n```\n# install\nmake\n```\n\nThen boil water."}]}
 check("a # line inside a code block is not a heading", saved.passage(CODE, 1)[0] == "Setup", saved.passage(CODE, 1))
+MARKED = {**DOC, "parts": [{"id": 1, "text": "## **Boiling** `water` with [a pot](https://example.org/pot)\n\nBoil it."}]}
+check("a heading's bold, code marks and link addresses are left out, as the reader shows it",
+      saved.passage(MARKED, 1)[0] == "Boiling water with a pot", saved.passage(MARKED, 1))
 try:
     saved.passage(DOC, 99)
     check("a part id that isn't in the article raises ValueError", False)
@@ -234,6 +239,27 @@ if os.name == "posix":
     os.umask(mask)
     check("another account may read a saved file, as far as the person's settings allow",
           os.stat(path).st_mode & 0o777 == 0o666 & ~mask, oct(os.stat(path).st_mode))
+
+SAME_A = {**DOC, "title": "Same name", "parts": [{"id": 1, "text": "First text."}]}
+SAME_B = {**DOC, "title": "Same name", "parts": [{"id": 1, "text": "Second text."}]}
+real_write = saved._write_file
+
+
+def slow_write(path, content):
+    time.sleep(0.2)  # both saves look for a free name before either writes
+    real_write(path, content)
+
+
+both = {}
+with mock.patch.object(saved, "_write_file", slow_write):
+    runs = [threading.Thread(target=lambda d=d, k=k: both.__setitem__(k, saved.save(folder, d, today=DAY)[0]))
+            for k, d in (("a", SAME_A), ("b", SAME_B))]
+    for t in runs:
+        t.start()
+    for t in runs:
+        t.join()
+check("two saves at once under one name: two files, neither writes over the other", both.get("a") != both.get("b")
+      and all(os.path.isfile(p) for p in both.values()), both)
 
 blocked = os.path.join(TMP, "blocked")
 with open(blocked, "w") as f:
