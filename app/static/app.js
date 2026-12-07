@@ -1109,6 +1109,7 @@ function setOpenDoc(doc) {
 els.readerBody.addEventListener("click", (e) => {
   const part = e.target.closest("section[data-id]");
   if (!openDoc || !part || e.target.closest("a, button") || !window.getSelection().isCollapsed) return;
+  if (+part.dataset.id === openDoc.pick) return;  // no change: a save's note, with its Open folder, stays
   els.readerBody.querySelector("section.picked")?.classList.remove("picked");
   openDoc.pick = +part.dataset.id;
   if (!part.classList.contains("cited")) part.classList.add("picked");
