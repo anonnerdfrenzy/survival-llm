@@ -121,6 +121,21 @@ check("another passage is another file", code == 200 and other["path"] != out["p
 
 code, out = post("/api/saved/open", {})
 check("Open folder opens the Saved Articles folder", code == 200 and opened == [SAVED], opened)
+check("Open folder with no token: 403, nothing opened",
+      post("/api/saved/open", {}, token=False)[0] == 403 and opened == [SAVED], opened)
+
+
+class Unplugged:
+    """A library whose drive is gone: its index can't be read."""
+    def document(self, pid):
+        raise server.sqlite3.OperationalError("disk I/O error")
+
+
+real_library, server.library = server.library, Unplugged
+code, out = post("/api/save", {"id": ids[0]})
+server.library = real_library
+check("a library that can't be read: 503 with what to do, not a dropped connection",
+      code == 503 and "plug the drive in" in out.get("error", ""), (code, out))
 
 blocked = os.path.join(TMP, "blocked", "Survival LLM Files")
 os.makedirs(blocked)

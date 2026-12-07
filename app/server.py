@@ -1970,7 +1970,7 @@ class Handler(BaseHTTPRequestHandler):
         lib = library()
         try:
             doc = lib.document(pid) if lib and pid > 0 else None
-        except OSError:  # the library's text files are gone: a drive unplugged, most likely
+        except (OSError, sqlite3.Error):  # the library's files are gone: a drive unplugged, most likely
             return self._send(503, {"error": "Couldn't read the library. If it's on a drive, plug the drive in."})
         if not doc:
             return self._send(404, {"error": "That article isn't in the library now."})
