@@ -3,7 +3,7 @@
   --panel: #ffffff;
   --text: #1d1c1a;
   --muted: #6b6963;
-  --line: #e3e1db;
+  --line: #cfccc4;
   --accent: #8f5400;
   --accent-text: #ffffff;
   --focus: var(--accent);  /* the keyboard focus outline, on every control */
@@ -19,7 +19,7 @@
     --panel: #1e1d1a;
     --text: #ecebe6;
     --muted: #a3a097;
-    --line: #2f2d29;
+    --line: #3d3b35;
     --accent: #f0b54a;
     --accent-text: #1d1405;
     --user: #2a2620;
@@ -30,7 +30,7 @@
   }
 }
 :root[data-theme="dark"] {
-  --bg: #151412; --panel: #1e1d1a; --text: #ecebe6; --muted: #a3a097; --line: #2f2d29;
+  --bg: #151412; --panel: #1e1d1a; --text: #ecebe6; --muted: #a3a097; --line: #3d3b35;
   --accent: #f0b54a; --accent-text: #1d1405; --user: #2a2620; --cite: #3a311c; --cite-line: #b88a2a;
   --danger: #f2b8b5; color-scheme: dark;
 }
