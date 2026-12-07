@@ -15,7 +15,6 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
 
-import saved
 from library.passages import split_passages
 from library.search import Library, query_words
 
@@ -153,9 +152,10 @@ def items(db_path):
         db.close()
 
 
-def sync(folder, db_path):
+def sync(folder, db_path, skip=None):
     """Read new or changed files in folder and drop the ones that left it. Returns True if the index changed.
-    If a sync is already running, it looks at the folder again when it finishes, instead of running twice."""
+    If a sync is already running, it looks at the folder again when it finishes, instead of running twice.
+    skip: a folder inside folder to leave out."""
     if not _lock.acquire(blocking=False):
         _again.set()
         return False
@@ -165,7 +165,7 @@ def sync(folder, db_path):
         while True:
             _again.clear()
             try:
-                changed = _sync_once(folder, db_path) or changed
+                changed = _sync_once(folder, db_path, skip) or changed
             except sqlite3.DatabaseError as exc:
                 if isinstance(exc, sqlite3.OperationalError):  # busy or locked: try again next time
                     raise
@@ -174,7 +174,7 @@ def sync(folder, db_path):
                         os.remove(db_path + suffix)
                     except OSError:
                         pass
-                changed = _sync_once(folder, db_path) or True
+                changed = _sync_once(folder, db_path, skip) or True
             if not _again.is_set():
                 return changed
     finally:
@@ -182,13 +182,12 @@ def sync(folder, db_path):
         _lock.release()
 
 
-def _on_disk(folder):
+def _on_disk(folder, skip=None):
     found = {}
-    # The saved-articles folder can be inside Your files (Your files is the home folder, or a whole drive): its
-    # copies of library articles would show as second results, above the Official sources.
-    skip = saved.folder_for(folder).lower()
-    for root, dirs, files in os.walk(folder):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and os.path.abspath(os.path.join(root, d)).lower() != skip]
+    # Mac and Windows disks ignore case in names.
+    skip = os.path.abspath(skip).lower() if skip else None
+    for root, dirs, files in os.walk(os.path.abspath(folder)):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and os.path.join(root, d).lower() != skip]
         for name in files:
             if IGNORED.search(name):
                 continue
@@ -201,8 +200,8 @@ def _on_disk(folder):
     return found
 
 
-def _sync_once(folder, db_path):
-    found = _on_disk(folder) if os.path.isdir(folder) else {}
+def _sync_once(folder, db_path, skip):
+    found = _on_disk(folder, skip) if os.path.isdir(folder) else {}
     if not found and not os.path.exists(db_path):
         return False
     db = open_db(db_path)

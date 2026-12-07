@@ -6,6 +6,7 @@ import datetime
 import os
 import sys
 import tempfile
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -87,35 +88,33 @@ if os.name != "nt":  # Windows doesn't refuse a write by a folder's mode
     locked = os.path.join(TMP, "locked")
     os.makedirs(os.path.join(locked, "me"))
     os.chmod(locked, 0o555)
+    try:
+        got = saved.folder_for(os.path.join(locked, "me"))
+    finally:
+        os.chmod(locked, 0o755)
     check("no folder can be made beside Your files (Your files is the home folder): the saved folder goes in the home folder",
-          saved.folder_for(os.path.join(locked, "me")) == os.path.join(os.path.expanduser("~"), "Survival LLM Saved Articles"),
-          saved.folder_for(os.path.join(locked, "me")))
-    os.chmod(locked, 0o755)
+          got == os.path.join(os.path.expanduser("~"), "Survival LLM Saved Articles"), got)
 
 # The saved folder inside Your files (Your files is the home folder): the sync of Your files leaves it out.
 from library import myfiles
-real_home = os.environ.get("HOME")
-os.environ["HOME"] = os.path.join(TMP, "inside")  # folder_for falls back to the home folder, which is Your files here
-try:
-    mine = os.path.join(TMP, "inside")
-    inside = os.path.join(mine, "Survival LLM Saved Articles")
-    os.makedirs(inside)
-    os.makedirs(os.path.join(mine, "notes"))
-    for path in (os.path.join(inside, "Burns.txt"), os.path.join(mine, "notes", "well.txt")):
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("text")
+mine = os.path.join(TMP, "inside")
+inside = os.path.join(mine, "Survival LLM Saved Articles")
+os.makedirs(inside)
+os.makedirs(os.path.join(mine, "notes"))
+for path in (os.path.join(inside, "Burns.txt"), os.path.join(mine, "notes", "well.txt")):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("text")
+if os.name != "nt":  # Windows takes the home folder from USERPROFILE and doesn't refuse a write by a folder's mode
     os.chmod(TMP, 0o555)
     try:
-        found = sorted(myfiles._on_disk(mine))
+        with mock.patch.dict(os.environ, {"HOME": mine}):
+            got = saved.folder_for(mine)
     finally:
         os.chmod(TMP, 0o755)
-    check("the sync of Your files skips the saved folder inside it, and nothing else",
-          found == ["notes/well.txt"] or os.name == "nt", found)
-finally:
-    if real_home is None:
-        del os.environ["HOME"]
-    else:
-        os.environ["HOME"] = real_home
+    check("Your files is the home folder and nothing beside it can be written to: the saved folder is inside it",
+          got == inside, got)
+found = sorted(myfiles._on_disk(mine, inside))
+check("the sync of Your files skips the saved folder inside it, and nothing else", found == ["notes/well.txt"], found)
 
 # ---------- passages ----------
 

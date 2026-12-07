@@ -249,7 +249,9 @@ def library():
 def sync_my_files():
     """Bring the index of their files up to date with the folder; if it changed, open chats see it from the next
     question (the instructions list what the AI can search)."""
-    if not myfiles.sync(MY_DIR, MY_DB):
+    # The saved folder can be inside Your files (Your files is the home folder): its copies of library articles
+    # would show as second results, above the Official sources.
+    if not myfiles.sync(MY_DIR, MY_DB, skip=saved.folder_for(MY_DIR)):
         return
     lib_version[0] += 1
     refresh_prompts()
@@ -983,7 +985,7 @@ def folder_problem(folder):
         return "Pick a folder."
     if not os.path.isdir(folder):
         return "That folder doesn't exist (is the drive plugged in?)."
-    if not writable(folder):
+    if not saved.writable(folder):
         return "Survival LLM can't save to that folder. Pick another one."
     return None
 
@@ -1426,18 +1428,6 @@ def install_location():
     return None
 
 
-def writable(folder):
-    if os.name != "nt":
-        return os.access(folder, os.W_OK)
-    try:  # Windows folder permissions only show when you try
-        probe = os.path.join(folder, f".survival-llm-{uuid.uuid4().hex[:8]}")
-        open(probe, "w").close()
-        os.remove(probe)
-        return True
-    except OSError:
-        return False
-
-
 def update_blocker():
     """Why this copy can't update itself, as a sentence for the person; None if it can."""
     if DEV:
@@ -1448,7 +1438,7 @@ def update_blocker():
             return ("macOS is running Survival LLM from a temporary copy. Move it to your Applications folder (drag it "
                     "there in Finder), open it from there, and check again.")
         return "This copy of Survival LLM runs from its source code, so it can't update itself. Update it with git pull."
-    if not writable(os.path.dirname(where)):
+    if not saved.writable(os.path.dirname(where)):
         return "Survival LLM can't replace itself in the folder it's in. Download the new version from the website."
     return None
 

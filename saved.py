@@ -3,6 +3,7 @@ the app or copy to a USB stick. Standard library only. app/server.py reads the a
 import datetime
 import os
 import re
+import uuid
 
 FOLDER_NAME = "Survival LLM Saved Articles"
 # Names Windows keeps for devices: a file called "CON.txt" or "nul.x.txt" can't be made there.
@@ -18,7 +19,7 @@ def folder_for(files_dir):
     subfolder, and a copy there would rank above the Official sources and show twice in search. Your files at the top
     of a drive (a USB stick, E:\\) has no "beside", and Your files as the home folder has a "beside" that can't be
     written to (/Users), so the saved folder goes in the home folder then. That can be inside Your files, so the
-    sync skips this one folder (library/myfiles.py)."""
+    sync of Your files is told to skip this one folder (app/server.py)."""
     files_dir = os.path.abspath(files_dir)
     parent = os.path.dirname(files_dir)
     if parent == files_dir or os.path.ismount(files_dir) or not _can_make(os.path.join(parent, FOLDER_NAME)):
@@ -30,11 +31,22 @@ def folder_for(files_dir):
 
 def _can_make(folder):
     """folder is there, or the nearest folder above it that is there can be written to."""
-    if os.path.isdir(folder):
+    there = folder
+    while not os.path.isdir(there) and os.path.dirname(there) != there:  # a missing drive (Z:\\) is its own parent
+        there = os.path.dirname(there)
+    return there == folder or writable(there)
+
+
+def writable(folder):
+    if os.name != "nt":
+        return os.access(folder, os.W_OK)
+    try:  # Windows folder permissions only show when you try
+        probe = os.path.join(folder, f".survival-llm-{uuid.uuid4().hex[:8]}")
+        open(probe, "w").close()
+        os.remove(probe)
         return True
-    while not os.path.isdir(folder) and os.path.dirname(folder) != folder:
-        folder = os.path.dirname(folder)
-    return os.access(folder, os.W_OK)
+    except OSError:
+        return False
 
 
 def _clean(text, limit):
