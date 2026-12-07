@@ -35,6 +35,7 @@ SOURCES = [
         ("Power outages", "Keep the freezer closed during a power outage. Food stays safe for about a day."),
         ("Downed lines", "Stay away from a power line on the ground and call for help."),
         ("Flood kit", "A sump pump keeps a basement dry in a flood."),
+        ("Kit water", "Store a water filter in the kit. " + "Keep the kit by the door. " * 30),
     ]),
     ("wikihow", "wikiHow", "howto", [
         # Three articles with every word of the first query: enough to stop the any-word search.
@@ -42,6 +43,8 @@ SOURCES = [
           for n in range(3)],
         # More than 300 short passages about pumps, which outrank the long emergency one for "pump".
         *[(f"Pump {n}", f"Pump model {n}. Pump.") for n in range(320)],
+        # More than a page of articles with "water filter" in the title, which outrank the long emergency one.
+        *[(f"Water filter {n}", f"Water filter {n}.") for n in range(10)],
     ]),
     ("medlineplus", "MedlinePlus", "medical", [
         ("Burns", "Minor burns heal in a week or two."),
@@ -81,6 +84,8 @@ check('"any" and no topic search everything', titles(QUERY, topic="any") == titl
       titles(QUERY, topic="any"))
 check("a topic with no match searches the whole library",
       titles("burns", topic="emergency") == ["Burns"], titles("burns", topic="emergency"))
+check("a topic's one match with every word leads the whole library's results",
+      titles("water filter", topic="emergency")[:1] == ["Kit water"], titles("water filter", topic="emergency"))
 check("a word in no article is still empty", titles("avalanche", topic="emergency") == [],
       titles("avalanche", topic="emergency"))
 

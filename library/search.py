@@ -123,7 +123,7 @@ class Library:
         # whole library is searched instead: on real questions it found the article the model needed more often
         # than any word inside the topic did.
         tries = ([(" ", topic)] if topic else []) + [(" ", None)] + ([(" OR ", None)] if len(words) > 1 else [])
-        hits = []
+        hits, topic_first = [], {}
         for joiner, limit_to in tries:
             hits = self.db.execute(
                 "SELECT fts.rowid, rank FROM fts WHERE fts MATCH ? AND rank MATCH 'bm25(4.0, 1.0)' "
@@ -131,16 +131,18 @@ class Library:
                 (joiner.join(terms), *([limit_to] if limit_to else []))).fetchall()
             if len(hits) >= 3 or (len(words) == 1 and hits):
                 break
+            if limit_to:  # too few to stand alone, but the wider search could rank them out of sight
+                topic_first = dict(hits)
         if not hits:
             return []
-        rank = dict(hits)
+        rank = {**dict(hits), **topic_first}
         marks = ",".join("?" * len(rank))
         info = {r[0]: r for r in self.db.execute(
             "SELECT p.id, d.id, d.title, s.label, s.topic, d.file_id, p.offset, p.length, s.key, d.offset, d.length "
             f"FROM passages p JOIN docs d ON d.id = p.doc_id JOIN sources s ON s.id = d.source_id "
             f"WHERE p.id IN ({marks})", list(rank))}
         # BM25 ranks are negative (lower is better), so a weight above 1 moves a source up.
-        order = sorted(info, key=lambda pid: rank[pid] * AUTHORITY.get(info[pid][8], 1.0))
+        order = sorted(info, key=lambda pid: (pid not in topic_first, rank[pid] * AUTHORITY.get(info[pid][8], 1.0)))
         results, seen_docs, shown = [], set(), set()
         for pid in order:
             r = info[pid]
