@@ -30,7 +30,8 @@ class FakeLibrary:
 
 HIT = [{"id": 7, "title": "Generators", "source": "Ready.gov", "official": True, "snippet": "Outdoors only."}]
 
-for sent, used in [("Ready.gov", "any"), ("WikiMed", "any"), ("emergency", "emergency"), (None, "any"), ("", "any")]:
+for sent, used in [("Ready.gov", "any"), ("WikiMed", "any"), ("emergency", "emergency"), ("Medical", "medical"), (" howto ", "howto"),
+                   (None, "any"), ("", "any")]:
     lib = FakeLibrary(HIT)
     text, event = core.run_tool(lib, "search_library", {"query": "generator", "topic": sent})
     check(f"topic {sent!r} searches as {used!r}", lib.topics == [used] and event["topic"] == used,

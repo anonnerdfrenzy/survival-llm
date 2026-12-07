@@ -194,7 +194,7 @@ def _used_ids(messages):
 def run_tool(library, name, args):
     """Run one tool call. Returns (text for the model, event for the screen or None)."""
     if name == "search_library":
-        query, topic = str(args.get("query", "")), args.get("topic") or "any"
+        query, topic = str(args.get("query", "")), str(args.get("topic") or "any").strip().lower()
         # The tool's topic list isn't enforced. A topic outside it would cost a topic-limited query that matches
         # nothing, and the screen would show a topic that wasn't searched.
         if topic not in TOPICS:
