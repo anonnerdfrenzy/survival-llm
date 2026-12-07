@@ -96,6 +96,36 @@ if MODES_REFUSE:
         os.chmod(locked, 0o755)
     check("no folder can be made beside Your files (Your files is the home folder): the saved folder goes in the home folder",
           got == os.path.join(os.path.expanduser("~"), "Survival LLM Saved Articles"), got)
+    # The saved folder is already there, but read-only: the same as one that can't be made.
+    ro_files = os.path.join(TMP, "ro", "Survival LLM Files")
+    ro_saved = os.path.join(TMP, "ro", "Survival LLM Saved Articles")
+    ro_home = os.path.join(TMP, "ro-home")
+    os.makedirs(ro_files)
+    os.makedirs(ro_saved)
+    os.chmod(ro_saved, 0o555)
+    try:
+        with mock.patch.dict(os.environ, {"HOME": ro_home, "USERPROFILE": ro_home}):
+            got = saved.folder_for(ro_files)
+    finally:
+        os.chmod(ro_saved, 0o755)
+    check("the saved folder beside Your files is there but read-only: the saved folder goes in the home folder",
+          got == os.path.join(ro_home, "Survival LLM Saved Articles"), got)
+    # Your files on a drive that isn't plugged in: it isn't there, and nothing above it can be written to.
+    volumes = os.path.join(TMP, "Volumes")
+    os.makedirs(volumes)
+    os.chmod(volumes, 0o555)
+    try:
+        saved.folder_for(os.path.join(volumes, "USB", "Survival LLM Files"))
+        got = "no error"
+    except saved.Unreachable as exc:
+        got = str(exc)
+    finally:
+        os.chmod(volumes, 0o755)
+    check("Your files on a drive that isn't plugged in: Unreachable, which says to plug the drive in",
+          "plug the drive in" in got, got)
+fresh = os.path.join(TMP, "fresh-home", "Survival LLM Files")
+check("Your files not made yet (a new install), with a folder above it to make it in: no error",
+      saved.folder_for(fresh) == os.path.join(TMP, "fresh-home", "Survival LLM Saved Articles"), saved.folder_for(fresh))
 
 # The saved folder inside Your files (Your files is the home folder): the sync of Your files leaves it out.
 from library import myfiles

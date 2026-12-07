@@ -10,11 +10,14 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
+from unittest import mock
 
 TMP = tempfile.mkdtemp(prefix="save-route-test-")
 LIB = os.path.join(TMP, "library")
 FILES = os.path.join(TMP, "home", "Survival LLM Files")
 SAVED = os.path.join(TMP, "home", "Survival LLM Saved Articles")
+# The home folder too: a save that falls back to it must land in the test folder (Windows reads USERPROFILE).
+os.environ.update(HOME=os.path.join(TMP, "home"), USERPROFILE=os.path.join(TMP, "home"))
 os.environ.update(SURVIVAL_LLM_APP_DIR=os.path.join(TMP, "settings"), SURVIVAL_LLM_FILES=FILES,
                   SURVIVAL_LLM_LIBRARY=LIB, LIBRARY_OUT=LIB, OLLAMA_HOST="127.0.0.1:9")
 sys.argv = sys.argv[:1]  # build_library.py reads its options from the command line at import
@@ -75,6 +78,16 @@ parts = lib.document(lib.search("burn")[0]["id"])["parts"]
 ids = [p["id"] for p in parts]
 check("the test article has several passages", len(ids) >= 3, ids)
 
+
+
+def probes_during_sync():
+    """How many times the Your files sync checked a folder for writing: on Windows each check writes a test file."""
+    with mock.patch.object(server.saved, "writable", wraps=server.saved.writable) as probe:
+        server.sync_my_files()
+    return probe.call_count
+
+
+check("before the first save, the Your files sync checks no folder for writing", probes_during_sync() == 0)
 code, out = post("/api/save", {"id": ids[-1]})
 path = out.get("path", "")
 check("saving a library article answers 200 with the file's path", code == 200 and os.path.isfile(path), (code, out))
@@ -136,6 +149,78 @@ code, out = post("/api/save", {"id": ids[0]})
 server.library = real_library
 check("a library that can't be read: 503 with what to do, not a dropped connection",
       code == 503 and "plug the drive in" in out.get("error", ""), (code, out))
+
+check("after a save too, the Your files sync checks no folder for writing", probes_during_sync() == 0)
+
+# Your files is the home folder: the sync leaves out the saved folder inside it.
+as_home = os.path.join(TMP, "as-home")
+os.makedirs(os.path.join(as_home, "Survival LLM Saved Articles"))
+for name in ("Survival LLM Saved Articles/Burns.txt", "well.txt"):
+    with open(os.path.join(as_home, *name.split("/")), "w", encoding="utf-8") as f:
+        f.write("Boil water for one minute before drinking it.")
+with mock.patch.dict(os.environ, {"HOME": as_home, "USERPROFILE": as_home}):
+    server.MY_DIR = as_home
+    server.sync_my_files()
+    server.MY_DIR = FILES
+names = [i["name"] for i in myfiles.items(server.MY_DB)]
+check("Your files is the home folder: its sync leaves out the home folder's saved articles", names == ["well.txt"], names)
+server.sync_my_files()  # back to the test's own Your files
+
+# Windows doesn't refuse a write by a folder's mode, and root may write anywhere.
+if os.name != "nt" and os.geteuid() != 0:
+    # Your files on a drive that isn't plugged in: it isn't there, and nothing above it can be written to.
+    volumes = os.path.join(TMP, "Volumes")
+    os.makedirs(volumes)
+    os.chmod(volumes, 0o555)
+    elsewhere = os.path.join(TMP, "home-unplugged")
+    try:
+        with mock.patch.dict(os.environ, {"HOME": elsewhere, "USERPROFILE": elsewhere}):
+            server.MY_DIR = os.path.join(volumes, "USB", "Survival LLM Files")
+            code, out = post("/api/save", {"id": ids[0]})
+            open_code, open_out = post("/api/saved/open", {})
+    finally:
+        server.MY_DIR = FILES
+        os.chmod(volumes, 0o755)
+    check("Your files on an unplugged drive: 503, saying to plug it in, and no save in the home folder instead",
+          code == 503 and "plug the drive in" in out.get("error", "") and not os.path.exists(elsewhere), (code, out))
+    check("Open folder then: 503, nothing opened", open_code == 503 and opened == [SAVED], (open_code, open_out, opened))
+
+    # The saved folder beside Your files is there but read-only: the save goes to the home folder, and says so.
+    ro_files = os.path.join(TMP, "ro", "Survival LLM Files")
+    ro_saved = os.path.join(TMP, "ro", "Survival LLM Saved Articles")
+    ro_home = os.path.join(TMP, "ro-home")
+    os.makedirs(ro_files)
+    os.makedirs(ro_saved)
+    os.chmod(ro_saved, 0o555)
+    try:
+        with mock.patch.dict(os.environ, {"HOME": ro_home, "USERPROFILE": ro_home}):
+            server.MY_DIR = ro_files
+            code, out = post("/api/save", {"id": ids[0]})
+    finally:
+        server.MY_DIR = FILES
+        os.chmod(ro_saved, 0o755)
+    home_saved = os.path.join(ro_home, "Survival LLM Saved Articles")
+    check("a read-only saved folder beside Your files: saved in the home folder, and the answer names it",
+          code == 200 and out.get("folder") == home_saved and os.path.dirname(out.get("path", "")) == home_saved,
+          (code, out))
+
+    # Your files in the home folder, and the saved folder there read-only: nowhere else to go, a plain message.
+    h_files = os.path.join(TMP, "h-ro", "Survival LLM Files")
+    h_saved = os.path.join(TMP, "h-ro", "Survival LLM Saved Articles")
+    os.makedirs(h_files)
+    os.makedirs(h_saved)
+    os.chmod(h_saved, 0o555)
+    home = os.path.join(TMP, "h-ro")
+    try:
+        with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
+            server.MY_DIR = h_files
+            code, out = post("/api/save", {"id": ids[0]})
+    finally:
+        server.MY_DIR = FILES
+        os.chmod(h_saved, 0o755)
+    check("the saved folder in the home folder is read-only: 500, naming the folder and that it can't be written to",
+          code == 500 and h_saved in out.get("error", "") and "can't be written to" in out.get("error", "")
+          and not os.listdir(h_saved), (code, out))
 
 blocked = os.path.join(TMP, "blocked", "Survival LLM Files")
 os.makedirs(blocked)

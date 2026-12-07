@@ -250,8 +250,9 @@ def sync_my_files():
     """Bring the index of their files up to date with the folder; if it changed, open chats see it from the next
     question (the instructions list what the AI can search)."""
     # The saved folder can be inside Your files (Your files is the home folder): its copies of library articles
-    # would show as second results, above the Official sources.
-    if not myfiles.sync(MY_DIR, MY_DB, skip=saved.folder_for(MY_DIR)):
+    # would show as second results, above the Official sources. Not folder_for(): on Windows its write check writes
+    # a test file, and the sync runs about every 30 seconds.
+    if not myfiles.sync(MY_DIR, MY_DB, skip=saved.home_folder()):
         return
     lib_version[0] += 1
     refresh_prompts()
@@ -1779,7 +1780,10 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/save":  # keep a copy of a library article as a text file (id: one of its passages)
             return self._save(body)
         if url.path == "/api/saved/open":  # show the saved articles in Finder or Explorer, to copy to a USB stick
-            open_folder(saved.folder_for(MY_DIR))
+            try:
+                open_folder(saved.folder_for(MY_DIR))
+            except saved.Unreachable as exc:
+                return self._send(503, {"error": str(exc)})
             return self._send(200, {"ok": True})
         if url.path == "/api/new":
             check_my_files()  # picks up files put straight into the folder
@@ -1967,7 +1971,13 @@ class Handler(BaseHTTPRequestHandler):
         if "doc_id" in body and body["doc_id"] != doc["doc_id"]:  # ids are per library: it changed since the page opened it
             return self._send(409, {"error": "The library changed since this article opened. Open it again, then save."})
         passage = saved.passage(doc, pid) if body.get("passage") else None
-        folder = saved.folder_for(MY_DIR)
+        try:
+            folder = saved.folder_for(MY_DIR)
+        except saved.Unreachable as exc:
+            return self._send(503, {"error": str(exc)})
+        if not saved.can_make(folder):  # the home folder too, when it was the fallback
+            return self._send(500, {"error": f"Couldn't save: {folder} can't be written to. Allow writing to it, or "
+                                             "move Your files to another folder, then save again."})
         try:
             path, already = saved.save(folder, doc, passage)
         except FileExistsError:  # a file has the folder's name
