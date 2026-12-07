@@ -184,10 +184,14 @@ def sync(folder, db_path, skip=None):
 
 def _on_disk(folder, skip=None):
     found = {}
+    top = os.path.abspath(folder)
+    # Compared as real paths: folder and skip can name one place two ways (a link, a home folder at /var/home).
     # Mac and Windows disks ignore case in names.
-    skip = os.path.abspath(skip).lower() if skip else None
-    for root, dirs, files in os.walk(os.path.abspath(folder)):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and os.path.join(root, d).lower() != skip]
+    real_top = os.path.realpath(top)
+    skip = os.path.realpath(skip).lower() if skip else None
+    for root, dirs, files in os.walk(top):
+        real_root = real_top + root[len(top):]  # os.walk doesn't go through links, so below top nothing else resolves
+        dirs[:] = [d for d in dirs if not d.startswith(".") and os.path.join(real_root, d).lower() != skip]
         for name in files:
             if IGNORED.search(name):
                 continue

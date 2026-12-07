@@ -84,7 +84,9 @@ check("the same in other letter case (Mac and Windows disks ignore case): still 
 root = os.path.abspath(os.sep)
 check("Your files at the top of a drive: the saved folder goes in the home folder",
       saved.folder_for(root) == os.path.join(os.path.expanduser("~"), "Survival LLM Saved Articles"), saved.folder_for(root))
-if os.name != "nt":  # Windows doesn't refuse a write by a folder's mode
+# Windows doesn't refuse a write by a folder's mode, and root may write anywhere.
+MODES_REFUSE = os.name != "nt" and os.geteuid() != 0
+if MODES_REFUSE:
     locked = os.path.join(TMP, "locked")
     os.makedirs(os.path.join(locked, "me"))
     os.chmod(locked, 0o555)
@@ -104,7 +106,7 @@ os.makedirs(os.path.join(mine, "notes"))
 for path in (os.path.join(inside, "Burns.txt"), os.path.join(mine, "notes", "well.txt")):
     with open(path, "w", encoding="utf-8") as f:
         f.write("text")
-if os.name != "nt":  # Windows takes the home folder from USERPROFILE and doesn't refuse a write by a folder's mode
+if MODES_REFUSE:  # and Windows takes the home folder from USERPROFILE
     os.chmod(TMP, 0o555)
     try:
         with mock.patch.dict(os.environ, {"HOME": mine}):
@@ -115,6 +117,12 @@ if os.name != "nt":  # Windows takes the home folder from USERPROFILE and doesn'
           got == inside, got)
 found = sorted(myfiles._on_disk(mine, inside))
 check("the sync of Your files skips the saved folder inside it, and nothing else", found == ["notes/well.txt"], found)
+if os.name != "nt":  # making a link needs extra rights on Windows
+    link = os.path.join(TMP, "link-to-inside")
+    os.symlink(mine, link)
+    found = sorted(myfiles._on_disk(link, inside))
+    check("Your files and the home folder named two ways (one through a link): the saved folder is still skipped",
+          found == ["notes/well.txt"], found)
 
 # ---------- passages ----------
 
