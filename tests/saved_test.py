@@ -54,6 +54,10 @@ deep = "C:\\" + "\\".join(["a long folder name"] * 10)
 check("a deep folder leaves room for the name under Windows' 260-character limit",
       len(deep) + 1 + len(saved.file_name("word " * 60, "MedlinePlus (NIH)", "When to get help", deep)) + 4 <= 260,
       saved.file_name("word " * 60, "MedlinePlus (NIH)", "When to get help", deep))
+deeper = "C:\\" + "a" * 205
+tight = saved.file_name("word " * 60, "MedlinePlus (NIH)", "When to get help", deeper, number=12)
+check("a deeper folder with a passage's heading and number: the title gives way, the name stays short",
+      len(deeper) + 1 + len(tight) + 4 <= 260 and "passage 12" in tight, tight)
 check("more Windows device names: COM¹, CONIN$, and a space before the dot",
       saved.file_name("COM¹") == "Article COM¹.txt" and saved.file_name("CONIN$") == "Article CONIN$.txt"
       and saved.file_name("con .x").startswith("Article "), (saved.file_name("COM¹"), saved.file_name("con .x")))
@@ -72,6 +76,8 @@ check("a trailing slash on the files folder changes nothing", saved.folder_for(f
 same = os.path.join(TMP, "x", "Survival LLM Saved Articles")
 check("Your files named like the saved folder: saves still go beside it, not into it",
       saved.folder_for(same) != same and os.path.dirname(saved.folder_for(same)) == os.path.dirname(same))
+check("the same in other letter case (Mac and Windows disks ignore case): still not into it",
+      saved.folder_for(same.lower()).lower() != same.lower())
 root = os.path.abspath(os.sep)
 check("Your files at the top of a drive: the saved folder goes in the home folder",
       saved.folder_for(root) == os.path.join(os.path.expanduser("~"), "Survival LLM Saved Articles"), saved.folder_for(root))
@@ -147,6 +153,15 @@ check("each passage is its own file, named by its heading and number, two under 
                                                        "Burns first aid - passage 1 (MedlinePlus (NIH)).txt"], (p1, p2, p3))
 p2again, already = saved.save(folder, DOC, saved.passage(DOC, 12), today=DAY)
 check("the same passage again writes no second file", p2again == p2 and already)
+RETURNS = {**DOC, "title": "Line ends", "parts": [{"id": 1, "text": "Line one.\r\nLine two.\rLine three."}]}
+r1, _ = saved.save(folder, RETURNS, today=DAY)
+r2, already = saved.save(folder, RETURNS, today=DAY)
+check("text with carriage returns saved again is the same file", r2 == r1 and already, r2)
+if os.name == "posix":
+    mask = os.umask(0)
+    os.umask(mask)
+    check("another account may read a saved file, as far as the person's settings allow",
+          os.stat(path).st_mode & 0o777 == 0o666 & ~mask, oct(os.stat(path).st_mode))
 
 blocked = os.path.join(TMP, "blocked")
 with open(blocked, "w") as f:

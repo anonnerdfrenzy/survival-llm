@@ -3,7 +3,6 @@ the app or copy to a USB stick. Standard library only. app/server.py reads the a
 import datetime
 import os
 import re
-import tempfile
 
 FOLDER_NAME = "Survival LLM Saved Articles"
 # Names Windows keeps for devices: a file called "CON.txt" or "nul.x.txt" can't be made there.
@@ -23,7 +22,8 @@ def folder_for(files_dir):
     if parent == files_dir or os.path.ismount(files_dir):
         parent = os.path.expanduser("~")
     folder = os.path.join(parent, FOLDER_NAME)
-    return folder + " 2" if folder == files_dir else folder  # Your files is a folder with this name: not inside it
+    # Your files is a folder with this name: not inside it. Mac and Windows disks ignore case in names.
+    return folder + " 2" if folder.lower() == files_dir.lower() else folder
 
 
 def _clean(text, limit):
@@ -44,7 +44,8 @@ def file_name(title, source="", heading="", folder="", number=0):
     source = _clean(source, min(30, budget // 4))
     which = ", ".join(x for x in (heading, f"passage {number}" if number else "") if x)
     tail = (f" - {which}" if which else "") + (f" ({source})" if source else "")
-    name = (_clean(title, budget - len(tail.encode("utf-8"))) or "Article") + tail
+    # Never below 0: a negative limit would cut from the end of the title and keep nearly all of it.
+    name = (_clean(title, max(0, budget - len(tail.encode("utf-8")))) or "Article") + tail
     if name.split(".")[0].strip().lower() in DEVICES:
         name = "Article " + name
     return name + ".txt"
@@ -130,7 +131,7 @@ def save(folder, doc, passage=None, today=None):
     for n in range(1, 1000):
         path = os.path.join(folder, base + (f" ({n})" if n > 1 else "") + ".txt")
         try:
-            with open(path, encoding="utf-8") as f:
+            with open(path, encoding="utf-8", newline="") as f:  # as written: a "\r" in the text stays a "\r"
                 if _body(f.read()) == want:
                     return path, True
         except FileNotFoundError:
@@ -139,10 +140,11 @@ def save(folder, doc, passage=None, today=None):
             pass  # something else under that name: try the next one
     else:
         raise OSError(f"too many saved files named {base}")
-    # A temporary file, then a rename: a full disk leaves no half-written article behind.
-    fd, tmp = tempfile.mkstemp(dir=folder, suffix=".tmp")
+    # A temporary file, then a rename: a full disk leaves no half-written article behind. A plain open, not
+    # tempfile: that makes a file only this account can read, and a saved article is for handing to others.
+    tmp = path + ".tmp"
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             f.write(content)
         os.replace(tmp, path)
     except BaseException:
