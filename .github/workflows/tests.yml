@@ -1,0 +1,40 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  # A new commit on a pull request makes the older run useless, so it stops. A push to main gets a group of its own:
+  # in one shared group a third push would cancel the run still waiting, and that commit would get no result.
+  group: tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    strategy:
+      # One OS failing must not stop the other, so each run shows both results.
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          # The version the app ships (PBS_PY in packaging/build.sh). Change both together.
+          python-version: "3.12"
+      - name: Show the Python version
+        run: python --version
+      - name: Tests
+        run: python tests/run_all.py
+      # The tests never load bin/dev, packaging/*.py, the library build scripts, evals/ or app.js, so these
+      # two steps catch a syntax error there. They run after a test failure too, so one run shows every problem.
+      - name: Every Python file compiles on the shipped Python
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: git ls-files -z '*.py' bin/dev | python -c "import sys; [compile(open(f, encoding='utf-8').read(), f, 'exec') for f in sys.stdin.read().split('\0') if f]"
+      - name: app.js parses
+        if: ${{ !cancelled() }}
+        run: node --check app/static/app.js
