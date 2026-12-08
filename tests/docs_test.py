@@ -25,14 +25,17 @@ def check(name, ok, detail=""):
         FAILS.append(name)
 
 
+UNREADABLE = object()  # not None: a file that holds JSON null must still reach the checks below and fail them
+
+
 def load(name):
-    """The parsed file, or None after a FAIL line that names it, so a broken file reads as a failed check."""
+    """The parsed file, or UNREADABLE after a FAIL line that names it, so a broken file reads as a failed check."""
     try:
         with open(os.path.join(ROOT, "docs", name), encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError) as e:
         check(f"docs/{name} is readable JSON", False, e)
-        return None
+        return UNREADABLE
 
 
 update = load("update.json")
@@ -40,11 +43,10 @@ packs = load("library-packs.json")
 with open(os.path.join(ROOT, "packaging", "VERSION"), encoding="utf-8") as f:
     own = f.read().strip()
 
-if update is not None:
+if update is not UNREADABLE:
     ok = server.valid_update(update)
     check("docs/update.json passes valid_update", ok, "installed copies would reject it; compare it with "
           "valid_update in app/server.py, or write it again with packaging/make_update.py")
-    # "Not above", not "equal": packaging/VERSION moves to the next version one commit before the update is published.
     if ok:
         # valid_update also takes http://127.0.0.1 so a self-update can be tried on one computer; the published
         # file must not send every copy to its own computer.
@@ -52,9 +54,11 @@ if update is not None:
             if update.get(key):
                 check(f"docs/update.json {key} url is https", update[key]["url"].startswith("https://"),
                       update[key]["url"])
+        # "Not above", not "equal": packaging/VERSION moves to the next version one commit before the update
+        # is published.
         check("docs/update.json is not ahead of packaging/VERSION",
               server.version_tuple(update["version"]) <= server.version_tuple(own), (update["version"], own))
-if packs is not None:
+if packs is not UNREADABLE:
     check("docs/library-packs.json passes valid_packs", isinstance(packs, dict) and server.valid_packs(packs.get("packs")),
           "installed copies would reject it; compare it with valid_packs in app/server.py")
 
