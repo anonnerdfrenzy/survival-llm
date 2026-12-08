@@ -46,6 +46,12 @@ if update is not None:
           "valid_update in app/server.py, or write it again with packaging/make_update.py")
     # "Not above", not "equal": packaging/VERSION moves to the next version one commit before the update is published.
     if ok:
+        # valid_update also takes http://127.0.0.1 so a self-update can be tried on one computer; the published
+        # file must not send every copy to its own computer.
+        for key in ("mac", "windows"):
+            if update.get(key):
+                check(f"docs/update.json {key} url is https", update[key]["url"].startswith("https://"),
+                      update[key]["url"])
         check("docs/update.json is not ahead of packaging/VERSION",
               server.version_tuple(update["version"]) <= server.version_tuple(own), (update["version"], own))
 if packs is not None:
