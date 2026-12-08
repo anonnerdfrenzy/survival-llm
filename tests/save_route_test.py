@@ -27,6 +27,11 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "app"))
 os.makedirs(os.path.join(LIB, "text"))
 os.makedirs(FILES)
+try:
+    import fcntl  # noqa: F401
+except ImportError:  # Windows has no fcntl; build_library.py needs it only for the build lock, which this test never takes
+    import types
+    sys.modules["fcntl"] = types.ModuleType("fcntl")
 from library import build_library, myfiles  # noqa: E402
 
 FAILS = []
