@@ -29,7 +29,7 @@ jobs:
         run: python --version
       - name: Tests
         run: python tests/run_all.py
-      # The tests never load chat.py, bin/dev, packaging/*.py, the library build scripts, evals/ or app.js, so these
+      # The tests never load bin/dev, packaging/*.py, the library build scripts, evals/ or app.js, so these
       # two steps catch a syntax error there. They run after a test failure too, so one run shows every problem.
       - name: Every Python file compiles on the shipped Python
         if: ${{ !cancelled() }}
