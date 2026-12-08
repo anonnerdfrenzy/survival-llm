@@ -17,6 +17,7 @@ def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + ("" if ok else f"  -> {detail}"))
     if not ok:
         FAILS.append(name)
+    return ok
 
 
 def repo_file(path):
@@ -62,7 +63,13 @@ with open(os.path.join(ROOT, "packaging", "build.sh"), encoding="utf-8") as f:
     build = f.read()
 start = build.find("copy_app() {")
 body = build[start:build.find("\n}", start)] if start >= 0 else ""
-shipped = set(re.findall(r"\$REPO/([\w/]+\.py)", body))
+# Each cp line names its sources and ends with the destination folder; the module must land in its own folder there,
+# or "from library import x" fails in the shipped app just as a missing file would.
+shipped = {}
+for line in body.splitlines():
+    dest = re.search(r'"\$1/([\w/]*)"\s*$', line)
+    for src in re.findall(r"\$REPO/([\w/]+\.py)", line):
+        shipped[src] = dest.group(1).strip("/") if dest else None
 # If build.sh changes shape and the parse finds nothing, every check below would pass on an empty list.
 check("copy_app is found in packaging/build.sh and names app/server.py", "app/server.py" in shipped,
       f"found {sorted(shipped)}; update the parse in this test to match build.sh")
@@ -74,7 +81,10 @@ while todo:
         seen.add(f)
         todo += imported_files(f) - seen
 for f in sorted(seen):
-    check(f"copy_app ships {f}", f in shipped, f"the app imports it; add \"$REPO/{f}\" to copy_app in packaging/build.sh")
+    if check(f"copy_app ships {f}", f in shipped, f"the app imports it; add \"$REPO/{f}\" to copy_app in packaging/build.sh"):
+        folder = posixpath.dirname(f)
+        check(f"copy_app puts {f} in {folder or 'the top folder'}", shipped[f] == folder,
+              f"copy_app copies it to \"$1/{shipped[f] or ''}\"; the app imports it from \"$1/{folder}\"")
 
 print(f"\n{'FAILED: ' + ', '.join(FAILS) if FAILS else 'all passed'}")
 sys.exit(1 if FAILS else 0)
