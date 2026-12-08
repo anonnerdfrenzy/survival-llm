@@ -18,6 +18,11 @@ os.environ.update(SURVIVAL_LLM_APP_DIR=os.path.join(TMP, "settings"), SURVIVAL_L
 sys.argv = sys.argv[:1]  # build_library.py reads its options from the command line at import
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.makedirs(os.path.join(LIB, "text"))
+try:
+    import fcntl  # noqa: F401
+except ImportError:  # Windows has no fcntl; build_library.py needs it only for the build lock, which this test never takes
+    import types
+    sys.modules["fcntl"] = types.ModuleType("fcntl")
 import core  # noqa: E402
 from library import build_library, search  # noqa: E402
 
