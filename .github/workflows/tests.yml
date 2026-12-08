@@ -6,10 +6,10 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: tests-${{ github.ref }}
-  # A new commit on a pull request makes the older run useless, so it stops. Commits pushed to main back to back
-  # each keep their full result.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A new commit on a pull request makes the older run useless, so it stops. A push to main gets a group of its own:
+  # in one shared group a third push would cancel the run still waiting, and that commit would get no result.
+  group: tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 jobs:
   tests:
     strategy:
