@@ -216,6 +216,16 @@ textarea:focus { border-color: var(--accent); }
 .reader-body .src-line.license { margin-top: -8px; font-size: 13px; word-break: normal; overflow-wrap: anywhere; }
 .reader-body section { padding: 2px 10px; margin: 0 -10px; border-left: 3px solid transparent; }
 .reader-body section.cited { background: var(--cite); border-left-color: var(--cite-line); border-radius: 4px; }
+/* the passage Save selected passage saves, when the person picked one other than the match */
+.reader-body.picking section { cursor: pointer; }
+.reader-body section.picked { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.reader-body .pick-hint { font-size: 13px; color: var(--muted); padding-top: 2px; }
+/* the copy buttons, in the corner of the article head and of each part: the text wraps round them */
+.reader-body section { display: flow-root; }
+.reader-body .copy { float: right; margin: 4px 0 6px 10px; padding: 5px; line-height: 0; color: var(--muted); }
+.reader-body .copy:hover { color: var(--text); }
+.reader-body .copy.done { color: var(--accent); border-color: var(--accent); }
+.reader-body .copy svg { display: block; }
 .reader-body .cited-label { font-size: 12px; font-weight: 650; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; padding-top: 8px; }
 .result { padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
 .result:hover .r-title { color: var(--accent); }
@@ -253,6 +263,11 @@ textarea:focus { border-color: var(--accent); }
 .files-foot .meta { flex: 1; margin: 0; overflow-wrap: anywhere; }
 #files-move-status:empty { display: none; }
 .reader-lib { margin: 0; padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+/* Back and the save buttons for the open article: outside the scrolling body, so they stay in view */
+.reader-tools { padding: 6px 12px; border-bottom: 1px solid var(--line); }
+.reader-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.reader-buttons .ghost { font-size: 14px; padding: 4px 10px; }
+.reader-note { margin: 6px 0 0; overflow-wrap: anywhere; }
 #library-body h3 { margin: 18px 0 4px; font-size: 16px; }
 #library-body h3:first-child { margin-top: 4px; }
 #library-body p { margin: 4px 0; }

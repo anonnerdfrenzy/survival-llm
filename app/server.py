@@ -41,6 +41,7 @@ from urllib.parse import parse_qs, urlparse
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from core import HOST, capabilities, chat_events, installed_models, system_prompt, trim  # noqa: E402
+import saved  # noqa: E402
 from library import myfiles, search  # noqa: E402
 from memory import MAX_CHARS as MEMORY_MAX, Memory, parse as parse_notes, prompt_section, size as notes_size  # noqa: E402
 from library.search import DB_PATH, LIB, TOPICS, Library  # noqa: E402
@@ -248,7 +249,9 @@ def library():
 def sync_my_files():
     """Bring the index of their files up to date with the folder; if it changed, open chats see it from the next
     question (the instructions list what the AI can search)."""
-    if not myfiles.sync(MY_DIR, MY_DB):
+    # The saved folder can be inside Your files (Your files is the home folder): its copies of library articles
+    # would show as second results, above the Official sources. Skipped by name, so the sync needs no disk check.
+    if not myfiles.sync(MY_DIR, MY_DB, skip=saved.FOLDER_NAME):
         return
     lib_version[0] += 1
     refresh_prompts()
@@ -982,7 +985,7 @@ def folder_problem(folder):
         return "Pick a folder."
     if not os.path.isdir(folder):
         return "That folder doesn't exist (is the drive plugged in?)."
-    if not writable(folder):
+    if not saved.writable(folder):
         return "Survival LLM can't save to that folder. Pick another one."
     return None
 
@@ -1425,18 +1428,6 @@ def install_location():
     return None
 
 
-def writable(folder):
-    if os.name != "nt":
-        return os.access(folder, os.W_OK)
-    try:  # Windows folder permissions only show when you try
-        probe = os.path.join(folder, f".survival-llm-{uuid.uuid4().hex[:8]}")
-        open(probe, "w").close()
-        os.remove(probe)
-        return True
-    except OSError:
-        return False
-
-
 def update_blocker():
     """Why this copy can't update itself, as a sentence for the person; None if it can."""
     if DEV:
@@ -1447,7 +1438,7 @@ def update_blocker():
             return ("macOS is running Survival LLM from a temporary copy. Move it to your Applications folder (drag it "
                     "there in Finder), open it from there, and check again.")
         return "This copy of Survival LLM runs from its source code, so it can't update itself. Update it with git pull."
-    if not writable(os.path.dirname(where)):
+    if not saved.writable(os.path.dirname(where)):
         return "Survival LLM can't replace itself in the folder it's in. Download the new version from the website."
     return None
 
@@ -1785,6 +1776,18 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/myfiles/open":
             open_folder(MY_DIR)
             return self._send(200, {"ok": True})
+        if url.path == "/api/save":  # keep a copy of a library article as a text file (id: one of its passages)
+            return self._save(body)
+        if url.path == "/api/saved/open":  # show the saved articles in Finder or Explorer, to copy to a USB stick
+            try:
+                folder = saved.folder_for(MY_DIR)
+            except saved.Unreachable as exc:
+                return self._send(503, {"error": str(exc)})
+            try:
+                open_folder(folder)
+            except OSError as exc:  # it can't be made: a file has its name, or its folder is read-only
+                return self._send(500, {"error": f"Couldn't open {folder}: {getattr(exc, 'strerror', None) or exc}."})
+            return self._send(200, {"ok": True})
         if url.path == "/api/new":
             check_my_files()  # picks up files put straight into the folder
             conversations.pop(body.get("conversation"), None)
@@ -1950,6 +1953,43 @@ class Handler(BaseHTTPRequestHandler):
         if old:
             reply["replaced"] = my_name(old)
         return self._send(200, reply)
+
+    def _save(self, body):
+        """Save the article holding passage body["id"] beside Your files (body["passage"]: only that passage). The
+        page sends only the id: the server reads the text and makes the file name. Computed at each save, the folder
+        follows Your files when it moves."""
+        try:
+            pid = int(body.get("id"))
+        except (TypeError, ValueError, OverflowError):
+            return self._send(400, {"error": "Which article? (no id)"})
+        if pid >= myfiles.ID_OFFSET:
+            return self._send(400, {"error": "This is one of your own files, so it's already on this computer."})
+        lib = library()
+        try:
+            doc = lib.document(pid) if lib and pid > 0 else None
+        except (OSError, sqlite3.Error):  # the library's files are gone: a drive unplugged, most likely
+            return self._send(503, {"error": "Couldn't read the library. If it's on a drive, plug the drive in."})
+        if not doc:
+            return self._send(404, {"error": "That article isn't in the library now."})
+        if "doc_id" in body and body["doc_id"] != doc["doc_id"]:  # ids are per library: it changed since the page opened it
+            return self._send(409, {"error": "The library changed since this article opened. Open it again, then save."})
+        passage = saved.passage(doc, pid) if body.get("passage") else None
+        try:
+            folder = saved.folder_for(MY_DIR)
+        except saved.Unreachable as exc:
+            return self._send(503, {"error": str(exc)})
+        if not saved.can_make(folder):  # the home folder too, when it was the fallback
+            return self._send(500, {"error": f"Couldn't save: {folder} can't be written to. Allow writing to it, or "
+                                             "move Your files to another folder, then save again."})
+        try:
+            path, already = saved.save(folder, doc, passage)
+        except FileExistsError:  # a file has the folder's name
+            return self._send(500, {"error": f"Couldn't save: {folder} is a file, not a folder. Rename it and try again."})
+        except OSError as exc:
+            return self._send(500, {"error": save_failed(exc, folder)})
+        heading, number = passage[:2] if passage else (None, None)
+        return self._send(200, {"path": path, "name": os.path.basename(path), "folder": folder, "already": already,
+                                "heading": heading, "number": number})
 
     def _chat(self, body):
         model, question = body.get("model"), (body.get("message") or "").strip()

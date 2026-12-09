@@ -152,9 +152,10 @@ def items(db_path):
         db.close()
 
 
-def sync(folder, db_path):
+def sync(folder, db_path, skip=None):
     """Read new or changed files in folder and drop the ones that left it. Returns True if the index changed.
-    If a sync is already running, it looks at the folder again when it finishes, instead of running twice."""
+    If a sync is already running, it looks at the folder again when it finishes, instead of running twice.
+    skip: the name of folders to leave out, at any depth (case ignored)."""
     if not _lock.acquire(blocking=False):
         _again.set()
         return False
@@ -164,7 +165,7 @@ def sync(folder, db_path):
         while True:
             _again.clear()
             try:
-                changed = _sync_once(folder, db_path) or changed
+                changed = _sync_once(folder, db_path, skip) or changed
             except sqlite3.DatabaseError as exc:
                 if isinstance(exc, sqlite3.OperationalError):  # busy or locked: try again next time
                     raise
@@ -173,7 +174,7 @@ def sync(folder, db_path):
                         os.remove(db_path + suffix)
                     except OSError:
                         pass
-                changed = _sync_once(folder, db_path) or True
+                changed = _sync_once(folder, db_path, skip) or True
             if not _again.is_set():
                 return changed
     finally:
@@ -181,10 +182,11 @@ def sync(folder, db_path):
         _lock.release()
 
 
-def _on_disk(folder):
+def _on_disk(folder, skip=None):
     found = {}
+    skip = skip.lower() if skip else None  # Mac and Windows disks ignore case in names
     for root, dirs, files in os.walk(folder):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d.lower() != skip]
         for name in files:
             if IGNORED.search(name):
                 continue
@@ -197,8 +199,8 @@ def _on_disk(folder):
     return found
 
 
-def _sync_once(folder, db_path):
-    found = _on_disk(folder) if os.path.isdir(folder) else {}
+def _sync_once(folder, db_path, skip):
+    found = _on_disk(folder, skip) if os.path.isdir(folder) else {}
     if not found and not os.path.exists(db_path):
         return False
     db = open_db(db_path)
