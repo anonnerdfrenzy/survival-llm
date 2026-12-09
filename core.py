@@ -50,7 +50,8 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {
             "query": {"type": "string", "description": "Keywords, e.g. 'generator carbon monoxide garage'"},
             "topic": {"type": "string", "enum": ["any", *TOPICS],
-                      "description": "Optional: only search one kind of source"}},
+                      "description": "Optional: only search one kind of material: " + ", ".join(TOPICS)
+                                     + ". Not a source name."}},
             "required": ["query"]}}},
     {"type": "function", "function": {
         "name": "read_article",
@@ -193,10 +194,15 @@ def _used_ids(messages):
 def run_tool(library, name, args):
     """Run one tool call. Returns (text for the model, event for the screen or None)."""
     if name == "search_library":
-        query, topic = str(args.get("query", "")), args.get("topic") or "any"
+        query, topic = str(args.get("query", "")), str(args.get("topic") or "any").strip().lower()
+        # The tool's topic list isn't enforced. A topic outside it would cost a topic-limited query that matches
+        # nothing, and the screen would show a topic that wasn't searched.
+        if topic not in TOPICS:
+            topic = "any"
         hits = library.search(query, topic=topic)
         event = {"type": "search", "query": query, "topic": topic,
                  "results": [{k: h[k] for k in ("id", "title", "source", "official")} for h in hits]}
+        # No hits means the whole library had none either: search() falls back to it when a topic finds too little.
         if not hits:
             return "No results. Try different or fewer keywords.", event
         return "\n\n".join(f"[id {h['id']}] {h['title']} ({h['source']})\n{h['snippet']}" for h in hits), event
