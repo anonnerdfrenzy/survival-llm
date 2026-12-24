@@ -6,7 +6,7 @@ Each run appends a snapshot to ~/.local/share/survival-llm/download-stats.jsonl
 and prints the change since the previous one. Needs the `gh` CLI, logged in.
 
 App counts include self-updates: an installed copy that updates downloads the
-new zip, so a release's count is new people plus existing users updating.
+new file, so a release's count is new people plus existing users updating.
 """
 import json
 import os
@@ -15,6 +15,8 @@ import sys
 from datetime import datetime
 
 REPO = "anonnerdfrenzy/survival-llm"
+SYSTEMS = {"-mac.zip": "mac", "-windows.zip": "windows",
+           "-linux-x86_64.tar.gz": "linux", "-linux-aarch64.tar.gz": "linux"}  # how a download's name ends
 HISTORY = os.path.expanduser("~/.local/share/survival-llm/download-stats.jsonl")
 
 
@@ -26,7 +28,7 @@ def releases():
 
 
 def tally(rels):
-    s = {"mac": 0, "windows": 0, "by_version": {}, "everything_first": 0, "everything_last": 0, "essentials": 0}
+    s = {"mac": 0, "windows": 0, "linux": 0, "by_version": {}, "everything_first": 0, "everything_last": 0, "essentials": 0}
     for r in rels:
         full = sorted((a for a in r["assets"] if a["name"].startswith("library-full.zip.")), key=lambda a: a["name"])
         if full:
@@ -38,11 +40,10 @@ def tally(rels):
                 # Essentials may be split too; count its first part
                 if name.endswith(".000"):
                     s["essentials"] += n
-            elif name.endswith("-mac.zip") or name.endswith("-windows.zip"):
-                key = "mac" if name.endswith("-mac.zip") else "windows"
+            elif key := next((k for end, k in SYSTEMS.items() if name.endswith(end)), None):
                 s[key] += n
                 s["by_version"][r["tag"]] = s["by_version"].get(r["tag"], 0) + n
-    s["total"] = s["mac"] + s["windows"]
+    s["total"] = s["mac"] + s["windows"] + s["linux"]
     return s
 
 
@@ -77,6 +78,7 @@ def main():
     row("App downloads", "total")
     row("  Mac", "mac")
     row("  Windows", "windows")
+    row("  Linux", "linux")
     row("Everything started", "everything_first")
     row("Everything finished", "everything_last")
     row("Essentials", "essentials")
