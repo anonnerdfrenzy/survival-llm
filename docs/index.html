@@ -83,7 +83,7 @@
     <div class="buttons">
       <a class="btn" id="dl-mac" href="#download">Download for Mac <span class="size">212 MB</span></a>
       <a class="btn" id="dl-win" href="#download">Download for Windows <span class="size">25 MB</span></a>
-      <a class="btn" id="dl-linux" href="#download">Download for Linux <span class="size">39 MB</span></a>
+      <a class="btn" id="dl-linux" href="#download">Download for Linux <span class="size">178 MB</span></a>
       <a class="btn secondary" id="dl-src" href="#source">Source code</a>
     </div>
     <p class="small" id="device-note">Free and open source. Set it up while you have internet; after that it needs none.</p>
@@ -118,7 +118,7 @@
     <span id="lib-lite">1.3 GB</span> (3 GB installed) without Wikipedia and iFixit. Free disk space needed: the model's
     size plus 5 GB, plus about 27 GB while the full library installs (10 GB for the smaller one).
     Apple Silicon Macs (M1 or newer) with macOS 14 Sonoma or newer, 64-bit Windows 10 or 11, and 64-bit Linux
-    (Intel or AMD).</p>
+    (Intel or AMD; there's also a <a id="dl-linux-arm" href="#download">download for ARM</a>).</p>
 
   <h2>Set it up in three steps</h2>
   <p>Setup takes 20 minutes to about 2½ hours, depending on your computer and your internet speed. You only click for
@@ -256,13 +256,14 @@
   const LINKS = {
     mac: REPO + "/releases/latest/download/Survival-LLM-mac.zip",
     windows: REPO + "/releases/latest/download/Survival-LLM-windows.zip",
-    linux: REPO + "/releases/latest/download/Survival-LLM-linux.tar.gz",
+    linux: REPO + "/releases/latest/download/Survival-LLM-linux-x86_64.tar.gz",
+    linuxArm: REPO + "/releases/latest/download/Survival-LLM-linux-aarch64.tar.gz",
     repo: REPO,
   };
   const set = (id, url) => { const el = document.getElementById(id); if (el && url) el.href = url; };
   set("dl-mac", LINKS.mac); set("dl-mac-2", LINKS.mac);
   set("dl-win", LINKS.windows); set("dl-win-2", LINKS.windows);
-  set("dl-linux", LINKS.linux); set("dl-linux-2", LINKS.linux);
+  set("dl-linux", LINKS.linux); set("dl-linux-2", LINKS.linux); set("dl-linux-arm", LINKS.linuxArm);
   set("tests-link", LINKS.repo + "#how-the-models-did");
   set("dl-src", LINKS.repo); set("repo-link", LINKS.repo); set("sources-link", LINKS.repo + "/blob/main/SOURCES.md");
   set("releases-link", LINKS.repo + "/releases");

@@ -237,7 +237,7 @@ function modelRows(container, { onlyFitting = false } = {}) {
           ${c.recommended ? '<span class="badge">Recommended for this computer</span>' : ""}
           ${current ? '<span class="badge inuse">In use</span>' : ""}</div>
         <div class="mr-blurb">${esc(c.blurb)}</div>
-        <div class="mr-meta">${c.installed ? "Downloaded" : `${c.gb} GB download`} · ${memory}</div>
+        <div class="mr-meta">${c.installed ? "Downloaded" : `${c.gb} GB download`} · ${memory}${c.slow_here && c.fits ? ` · ${slowText(c)}` : ""}</div>
       </div><div class="mr-action"></div>`;
     const action = row.querySelector(".mr-action");
     const button = (label, cls, onclick, disabled = false) => {
@@ -284,10 +284,18 @@ function modelRows(container, { onlyFitting = false } = {}) {
   if (focusedKey) container.querySelector(`.model-row[data-key="${CSS.escape(focusedKey)}"] button`)?.focus();
 }
 
+// On a Linux PC: a model that would be slow, as it doesn't fit in the graphics card's memory (server.py, quick_here).
+const slowText = (c) => `slow here: needs about ${c.vram_need} GB of graphics memory, the card has ${state.machine.gpu?.vram_gb} GB`;
+function gpuText() {
+  const { os, gpu } = state.machine;
+  if (os !== "Linux") return "";
+  return gpu ? ` Its graphics card, ${gpu.name}, has ${gpu.vram_gb} GB of its own.`
+    : " It has no separate graphics card that the app can see, so models run on the processor.";
+}
 function renderModels() {
   const engine = state.engine?.running;
   els.modelsIntro.textContent = `This ${state.machine.os} computer has ${state.machine.ram_gb} GB of memory (RAM) and `
-    + `${state.disk_free_gb} GB of free disk space. Bigger models know more but need more memory and are slower. `
+    + `${state.disk_free_gb} GB of free disk space.${gpuText()} Bigger models know more but need more memory and are slower. `
     + "Download while you have internet, and leave Survival LLM open until it finishes; an interrupted download picks up where it left off."
     + (engine ? ` AI engine: Ollama ${engine.version}, ${engine.ours ? "built into Survival LLM" : "the Ollama app running on this computer"}.` : "");
   modelRows(els.modelsList);
@@ -403,7 +411,7 @@ function chooseView(s) {
   const engineGB = needs.ai && !s.ollama_installed && s.engine?.downloadable ? s.engine.gb : 0;
   const modelGB = model && !model.installed ? model.gb : 0;
   const downloadGB = (pack?.gb || 0) + modelGB + engineGB;
-  const diskGB = Math.ceil((pack?.disk_gb || 0) + modelGB + engineGB * 2.5 + 5);  // 5: room to spare afterwards
+  const diskGB = Math.ceil((pack?.disk_gb || 0) + modelGB + engineGB * 3 + 5);  // 5: room to spare afterwards
 
   let lib;
   if (!needs.library) lib = `<p class="ob-done">Already on this computer: ${s.library.articles.toLocaleString()} articles.</p>`;
@@ -436,6 +444,7 @@ function chooseView(s) {
       const why = m.slow ? `Needs ${m.min_ram} GB of memory and this computer has ${s.machine.ram_gb} GB, so answers will be slow`
         : !m.fits ? `Needs ${m.min_ram} GB of memory (RAM); this computer has ${s.machine.ram_gb} GB`
         : !m.fits_disk && !m.installed ? `Needs ${m.gb + 5} GB of free disk space; this computer has ${s.disk_free_gb} GB`
+        : m.slow_here ? cap(slowText(m))
         : m.installed ? "Already on this computer" : `${cap(timeText((m.gb * 1e9) / TYPICAL_SPEED))} to download`
           + (m.preview_cached ? " (seconds in this preview: it's on this Mac)" : "");
       return option("model", m.model, m.model === choice.model && m.pickable, m.pickable, `<span class="ob-name">${esc(m.name)}</span>

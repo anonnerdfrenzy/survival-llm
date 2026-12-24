@@ -30,15 +30,14 @@ your computer and internet speed (the biggest AI model is 80 GB); you only click
 2. Open the extracted **Survival LLM** folder and double-click **Survival LLM.bat**. If Windows says it protected
    your PC, click **More info**, then **Run anyway**.
 
-**Linux** (64-bit Intel or AMD; developed on Ubuntu 26.04)
-1. Download `Survival-LLM-linux.tar.gz` and extract it (double-click it, or `tar -xzf Survival-LLM-linux.tar.gz`) to a
-   folder where it can stay.
+**Linux** (64-bit; developed on Ubuntu 26.04)
+1. Download `Survival-LLM-linux-x86_64.tar.gz` (Intel and AMD processors) or `Survival-LLM-linux-aarch64.tar.gz` (ARM)
+   and extract it to a folder where it can stay: double-click it, or run `tar -xzf` and its name in a terminal.
 2. In the extracted **survival-llm** folder, right-click the file **survival-llm** and choose **Run as a Program**, or
    run `./survival-llm` in a terminal. After the first time, open **Survival LLM** from your applications menu.
 
-   Its window needs WebKitGTK and its Python bindings, which many desktops already have. Without them the app opens in
-   your web browser and works the same; to get the window on Ubuntu or Debian, run
-   `sudo apt install python3-gi gir1.2-webkit2-4.1`.
+   Its window uses the system's WebKitGTK, or the Qt that comes with the app when WebKitGTK isn't there. If neither
+   works, the app opens in your web browser and works the same; the log, `~/.survival-llm/app.log`, says why.
 
 **Then** the app opens in its own window and walks you through setup:
 1. **AI engine:** built into the Mac app. On Windows and Linux, one click downloads it (Ollama, 1.6 or 1.5 GB).
@@ -72,8 +71,9 @@ The app checks your memory and suggests a model. More memory, smarter model.
 
 Nemotron Super needs 128 GB because macOS lets the graphics side use only about three quarters of memory.
 
-Linux PCs run the same model files as Windows ones. The AI engine uses an NVIDIA card through CUDA and
-other cards through Vulkan. It leaves graphics built into the processor alone unless you start the app with
+Linux PCs run the same model files as Windows ones. The AI engine uses an NVIDIA card through CUDA, an
+AMD card through ROCm (a 1 GB download more, only on computers with one), and others through Vulkan. The app names the
+card it found and marks models that would be slow because they don't fit in its memory. The engine leaves graphics built into the processor alone unless you start the app with
 `OLLAMA_IGPU_ENABLE=1 ./survival-llm`. That can help a lot: on a Ryzen AI 9 HX 370 (Radeon 890M), Granite 4.2 8B read
 articles about 4 times as fast and began a library answer after 75 seconds instead of 219.
 
@@ -206,8 +206,8 @@ Packs carry a date (`--version`, default today); installed copies offer a pack w
 
 ```bash
 packaging/build.sh     # the Mac, Windows and Linux downloads, in dist/ (needs a Mac with Xcode's command-line tools)
-packaging/build.sh linux                            # only dist/Survival-LLM-linux.tar.gz; works on Linux too
-gh release create "v$(cat packaging/VERSION)" dist/Survival-LLM-mac.zip dist/Survival-LLM-windows.zip dist/Survival-LLM-linux.tar.gz
+packaging/build.sh linux                            # only the Linux downloads; works on Linux too
+gh release create "v$(cat packaging/VERSION)" dist/Survival-LLM-mac.zip dist/Survival-LLM-windows.zip dist/Survival-LLM-linux-*.tar.gz
 python3 packaging/make_update.py "What's new" "..."   # writes docs/update.json; publish docs/ afterwards
 ```
 
@@ -216,10 +216,12 @@ download the file for their system, check its size and SHA-256, and replace them
 
 The Mac app bundles a portable Python, pywebview for its window, and Ollama. The Windows app bundles Python and
 pywebview and downloads Ollama on first use (it is 1.6 GB with its graphics-card libraries). The Linux app does the
-same, and shows its window with the system's own WebKitGTK (`app/linux_window.py`).
+same, and shows its window with the system's own WebKitGTK or the Qt it bundles (`app/linux_window.py`).
 
 ## License
 
 Code: MIT ([LICENSE](LICENSE)). Library content keeps the license of its source ([SOURCES.md](SOURCES.md)).
+The Linux downloads include Qt and PySide6, unmodified, under the LGPL v3 ([source](https://code.qt.io/)); they are
+ordinary files in `python/lib/python3.12/site-packages/PySide6`, which you can replace with your own build.
 
 AI models make mistakes. Every answer shows its sources so you can check.

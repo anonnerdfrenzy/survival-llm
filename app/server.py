@@ -11,6 +11,7 @@ import ctypes
 import datetime
 import errno
 import filecmp
+import glob
 import hashlib
 import http.client
 import importlib.util
@@ -62,10 +63,11 @@ MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=ut
         ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png"}
 
 # Models the app offers. mac/win are Ollama names (win: Windows and Linux PCs, which run the same files); min_ram is
-# total memory in GB; gb is the download size.
+# total memory in GB; gb is the download size. moe: a mixture of experts, of which only about 3 billion parameters work on
+# each word, so it is quick on a PC even from main memory; the others need a graphics card they fit in (quick_here).
 # Picks and blurbs come from evals/retrieval_eval.py (22 blackout and first-aid questions answered with the library).
 CATALOG = [
-    {"key": "nemotron-super", "name": "Nemotron 3.5 Super", "maker": "NVIDIA", "min_ram": 128,
+    {"key": "nemotron-super", "name": "Nemotron 3.5 Super", "maker": "NVIDIA", "min_ram": 128, "moe": True,
      "mac": "nemotron-3.5-super:120b-a12b-nvfp4", "win": "nemotron-3.5-super:120b-a12b", "gb": {"mac": 80, "win": 90},
      "blurb": {"mac": "The smartest option: knows the most and is the least likely to make things up. Quick on Apple Silicon.",
                "win": "The smartest option: knows the most and is the least likely to make things up. Needs a powerful PC."}},
@@ -73,7 +75,7 @@ CATALOG = [
      "mac": "qwen3.8:27b-mlx", "win": "qwen3.8:27b", "gb": {"mac": 18, "win": 18},
      "blurb": {"mac": "Careful and thorough: looks things up for every question. A great fit for 32-64 GB Macs.",
                "win": "Careful and thorough, but slow unless your PC has a graphics card with 24 GB of memory."}},
-    {"key": "nemotron-lightning", "name": "Nemotron 3.5 Lightning", "maker": "NVIDIA", "min_ram": 32,
+    {"key": "nemotron-lightning", "name": "Nemotron 3.5 Lightning", "maker": "NVIDIA", "min_ram": 32, "moe": True,
      "mac": "nemotron-3.5-lightning:30b-a3b-nvfp4", "win": "nemotron-3.5-lightning:30b-a3b", "gb": {"mac": 19, "win": 25},
      "blurb": {"mac": "The fastest: answers in a few seconds and saves battery. Sometimes misses details.",
                "win": "The best choice for most PCs: accurate and careful. Expect up to a minute per answer "
@@ -137,8 +139,8 @@ MAX_UPLOAD = 4 * 1024 ** 3
 my_files_checked = [0.0]  # when the folder was last looked at
 
 # Updates. Each release publishes update.json on the project's web page (packaging/make_update.py writes it):
-# {"version", "date", "notes": [...], "mac": {"url", "bytes", "sha256"}, "windows": {...}, "linux": {...}}. The app
-# checks it once a day while running (a plain request for a small file, nothing about the person) and when they press Check.
+# {"version", "date", "notes": [...], "mac": {"url", "bytes", "sha256"}, "windows": {...}, "linux-x86_64": {...}, "linux-aarch64": {...}}.
+# The app checks it once a day while running (a plain request for a small file, nothing about the person) and when they press Check.
 UPDATES_URL = os.environ.get("SURVIVAL_LLM_UPDATES") or "https://anonnerdfrenzy.github.io/survival-llm/update.json"
 DOWNLOAD_PAGE = "https://www.brangus.io/survival-llm"
 FIRST_PACKS = "2026-10-24"  # the library packs' version from before packs said which version they are
@@ -358,6 +360,72 @@ def ram_gb():
     return round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30)
 
 
+_gpu = []  # cached: the card doesn't change while the app runs
+
+
+def gpu_info():
+    """On a Linux PC, the graphics card with the most memory of its own, as {"vendor", "name", "vram_gb"}, or None:
+    there is none, or this couldn't read it. Graphics built into the processor (under 2 GB of their own) don't count:
+    the AI engine leaves them alone. From PR #22, by milovanderlinden."""
+    if sys.platform != "linux":
+        return None
+    if _gpu:
+        return _gpu[0]
+    cards = []  # (bytes, vendor, name)
+    try:  # NVIDIA's driver comes with nvidia-smi
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=10).stdout
+        for line in out.splitlines():
+            name, _, mib = line.rpartition(",")
+            if mib.strip().isdigit():
+                cards.append((int(mib) * 2**20, "nvidia", name.strip()))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for path in glob.glob("/sys/class/drm/card*/device/mem_info_vram_total"):  # AMD: its driver says so here
+        try:
+            with open(path) as f:
+                cards.append((int(f.read()), "amd", pci_name(os.path.dirname(path))))
+        except (OSError, ValueError):
+            pass
+    size, vendor, name = max(cards, default=(0, "", ""))
+    _gpu.append({"vendor": vendor, "name": name or vendor.upper(), "vram_gb": round(size / 2**30)}
+                if size >= 2 * 2**30 else None)
+    return _gpu[0]
+
+
+def pci_name(device):
+    """A card's name from the system's list of them, such as "AMD Radeon RX 7700 XT / 7800 XT", or ""."""
+    try:
+        with open(os.path.join(device, "vendor")) as f:
+            vendor = f.read().strip()[2:]
+        with open(os.path.join(device, "device")) as f:
+            wanted = f.read().strip()[2:]
+    except OSError:
+        return ""
+    for path in ("/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids"):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                inside = False
+                for line in f:
+                    if line[:1] not in "\t#\n":
+                        inside = line.startswith(vendor + " ")
+                    elif inside and line.startswith(f"\t{wanted} "):
+                        name = line.split(None, 1)[1].strip()  # "Navi 32 [Radeon RX 7700 XT / 7800 XT]"
+                        return "AMD " + (name.split("[", 1)[1].rstrip("]") if "[" in name else name)
+        except OSError:
+            continue
+    return ""
+
+
+GPU_ROOM_GB = 5  # what a conversation needs beside the model: Granite 4.2 8B took 5 GB for its 32,768 tokens
+
+
+def quick_here(c, gb, gpu):
+    """Whether a model answers at a good speed on this computer. Only says no when it can tell: a Linux PC with a
+    graphics card the model doesn't fit in, unless it's a mixture of experts."""
+    return gpu is None or bool(c.get("moe")) or gb + GPU_ROOM_GB <= gpu["vram_gb"]
+
+
 def disk_free_bytes(path=None):
     """Free space on the disk holding path (default: the home folder), as Finder and System Settings count it on a
     Mac: that includes space macOS frees when something needs it (caches, local snapshots, iCloud copies of files),
@@ -399,7 +467,7 @@ def catalog_entry(model):
 
 def machine_catalog(installed):
     """Catalog entries for this computer, marked with what fits its memory and disk, and what is installed."""
-    ram, disk, sys_key = ram_gb(), disk_free_gb(), system_key()
+    ram, disk, sys_key, gpu = ram_gb(), disk_free_gb(), system_key(), gpu_info()
     rows = []
     for key in PREFERENCE[sys_key]:
         c = next(c for c in CATALOG if c["key"] == key)
@@ -408,8 +476,10 @@ def machine_catalog(installed):
         rows.append({"key": key, "name": c["name"], "maker": c["maker"], "blurb": c["blurb"][sys_key],
                      "model": local_names[0] if local_names else c[sys_key], "gb": gb, "min_ram": c["min_ram"],
                      "fits": c["min_ram"] <= ram, "fits_disk": bool(local_names) or gb + DISK_MARGIN_GB <= disk,
-                     "installed": bool(local_names), "recommended": False})
-    best = next((r for r in rows if r["fits"] and r["fits_disk"]), None)
+                     "installed": bool(local_names), "recommended": False,
+                     "slow_here": not quick_here(c, gb, gpu), "vram_need": gb + GPU_ROOM_GB})
+    fitting = [r for r in rows if r["fits"] and r["fits_disk"]]
+    best = next((r for r in fitting if not r["slow_here"]), fitting[0] if fitting else None)
     if best:
         best["recommended"] = True
     return rows
@@ -520,12 +590,20 @@ def stop_engine():
 
 
 def engine_info():
-    """{"url", "bytes", "sha256", "version"} for downloading the app's own Ollama, when this build offers one."""
+    """{"url", "bytes", "sha256", "version", "addons"} for downloading the app's own Ollama, when this build offers
+    one. addons: more to unpack over it, which is Ollama's libraries for AMD cards on a computer with one."""
     try:
         with open(ENGINE_INFO) as f:
-            return json.load(f)
+            info = json.load(f)
     except (OSError, ValueError):
         return None
+    amd = info.get("amd") if (gpu_info() or {}).get("vendor") == "amd" else None
+    return {**info, "addons": [amd] if amd else []}
+
+
+def engine_bytes(info):
+    """The whole engine download, add-ons included."""
+    return info["bytes"] + sum(a["bytes"] for a in info.get("addons", []))
 
 
 engine_versions = {"own": [], "running": (0.0, None)}  # cached: this app's engine, and the running one (checked at most every 60 s)
@@ -791,30 +869,37 @@ def engine_worker(key):
     info = engine_info()
     if not info or not ENGINE:
         raise RuntimeError("This version of the app can't download the AI engine. Install Ollama from ollama.com.")
-    need = info["bytes"] * 2.5 / 1e9 + DISK_MARGIN_GB  # the zip plus its unpacked copy, briefly at the same time
+    total = engine_bytes(info)
+    need = total * 3 / 1e9 + DISK_MARGIN_GB  # the download plus its unpacked copy, briefly at the same time
     if need > disk_free_gb():
         raise RuntimeError(f"Not enough free disk space: installing the AI engine needs about {need:.0f} GB free, "
                            f"and this computer has {disk_free_gb()} GB.")
-    folder = ENGINE_DIR
-    zip_path, partial = folder + (".zip" if info["url"].endswith(".zip") else ".tar.zst"), folder + ".partial"
+    folder, partial = ENGINE_DIR, ENGINE_DIR + ".partial"
     os.makedirs(os.path.dirname(folder), exist_ok=True)
-    _download(key, info["url"], zip_path, info["bytes"])
-    if _sha256(zip_path) != info["sha256"]:
-        os.remove(zip_path)
-        raise RuntimeError("The AI engine download was damaged in transit. Try again.")
-    _update(key, status="unpacking", completed=info["bytes"], total=info["bytes"])
+    done, archives = 0, []
+    for n, part in enumerate([info, *info.get("addons", [])]):
+        path = folder + (f"-addon{n}" if n else "") + (".zip" if part["url"].endswith(".zip") else ".tar.zst")
+        _download(key, part["url"], path, part["bytes"], done, total)
+        if _sha256(path) != part["sha256"]:
+            os.remove(path)
+            raise RuntimeError("The AI engine download was damaged in transit. Try again.")
+        done += part["bytes"]
+        archives.append(path)
+    _update(key, status="unpacking", completed=total, total=total)
     shutil.rmtree(partial, ignore_errors=True)
-    if zip_path.endswith(".zip"):
-        with zipfile.ZipFile(zip_path) as z:
-            z.extractall(partial)
-    else:
-        import zstandard  # comes with the Linux app; Python 3.12 can't read .zst by itself
-        with open(zip_path, "rb") as f, zstandard.ZstdDecompressor().stream_reader(f) as z, \
-                tarfile.open(fileobj=z, mode="r|") as tar:
-            tar.extractall(partial, filter="data")
+    for path in archives:  # an add-on unpacks over the engine, into the same folders
+        if path.endswith(".zip"):
+            with zipfile.ZipFile(path) as z:
+                z.extractall(partial)
+        else:
+            import zstandard  # comes with the Linux app; Python 3.12 can't read .zst by itself
+            with open(path, "rb") as f, zstandard.ZstdDecompressor().stream_reader(f) as z, \
+                    tarfile.open(fileobj=z, mode="r|") as tar:
+                tar.extractall(partial, filter="data")
     shutil.rmtree(folder, ignore_errors=True)
     os.replace(partial, folder)
-    os.remove(zip_path)
+    for path in archives:
+        os.remove(path)
     ollama_started_at[0] = 0
     start_ollama()
 
@@ -1336,7 +1421,7 @@ def valid_update(data):
     if not isinstance(data, dict) or not isinstance(data.get("version"), str) \
             or not re.fullmatch(r"\d+(\.\d+){0,3}", data["version"]):
         return False
-    for key in ("mac", "windows", "linux"):
+    for key in ("mac", "windows", "linux-x86_64", "linux-aarch64"):
         pkg = data.get(key)
         if pkg is not None and not (isinstance(pkg, dict) and isinstance(pkg.get("bytes"), int)
                                     and re.fullmatch(r"(https://|http://127\.0\.0\.1:)\S+", str(pkg.get("url", "")))
@@ -1413,8 +1498,9 @@ def installed_pack():
 
 
 def platform_key():
-    return "mac" if sys.platform == "darwin" else "windows" if os.name == "nt" else \
-        "linux" if sys.platform == "linux" else None
+    if sys.platform == "linux":  # named as uname -m does; None for a processor there is no download for
+        return {"x86_64": "linux-x86_64", "aarch64": "linux-aarch64"}.get(platform.machine())
+    return "mac" if sys.platform == "darwin" else "windows" if os.name == "nt" else None
 
 
 def newer_app():
@@ -1530,7 +1616,7 @@ def app_update_worker(key):
     work = os.path.join(APP_DIR, "update")
     os.makedirs(work, exist_ok=True)
     zip_path = os.path.join(work, f"Survival-LLM-{re.sub(r'[^0-9.]', '', app['version'])}-{platform_key()}"
-                            + (".tar.gz" if platform_key() == "linux" else ".zip"))
+                            + (".tar.gz" if sys.platform == "linux" else ".zip"))
     for name in os.listdir(work):  # a download of an older version
         if os.path.join(work, name) != zip_path:
             os.remove(os.path.join(work, name))
@@ -1540,7 +1626,7 @@ def app_update_worker(key):
         raise RuntimeError("The update was damaged in transit. Try again.")
     _update(key, status="unpacking", completed=pkg["bytes"], total=pkg["bytes"])
     where = install_location()
-    install = {"mac": install_mac, "windows": install_windows, "linux": install_linux}[platform_key()]
+    install = install_mac if sys.platform == "darwin" else install_windows if os.name == "nt" else install_linux
     helper = install(zip_path, where)
     os.remove(zip_path)
     try:
@@ -1771,7 +1857,7 @@ class Handler(BaseHTTPRequestHandler):
         return {
             "ollama": models is not None, "ollama_installed": bool(app or binary), "ollama_starting": ollama_starting(),
             "engine": {"downloadable": bool(info and ENGINE and not (app or binary)),
-                       "gb": round(info["bytes"] / 1e9, 1) if info else None,
+                       "gb": round(engine_bytes(info) / 1e9, 1) if info else None,
                        "running": running_engine() if models is not None else None},
             "models": [{"model": m, "name": friendly_name(m), "tested": bool(catalog_entry(m))} for m in chat_models],
             "default_model": best or (chat_models or [None])[0],
@@ -1788,7 +1874,8 @@ class Handler(BaseHTTPRequestHandler):
             "my_files": {"ready": mine, "busy": myfiles.progress["busy"]},
             "version": VERSION, "dev": DEV,
             "update": {"app": (newer_app() or {}).get("version"), "library": newer_library()},
-            "machine": {"os": "macOS" if sys.platform == "darwin" else platform.system(), "ram_gb": ram_gb()},
+            "machine": {"os": "macOS" if sys.platform == "darwin" else platform.system(), "ram_gb": ram_gb(),
+                        "gpu": gpu_info()},
             "topics": TOPICS}
 
     def do_POST(self):
@@ -2138,20 +2225,25 @@ def ensure_webview2():
 
 
 class LinuxWindow:
-    """The app's window on Linux: linux_window.py, run by the system's own Python, which is the one with the web view
-    (WebKitGTK). It does what the rest of the app needs of a pywebview window."""
+    """The app's window on Linux: linux_window.py, in a process of its own. First with the system's web view
+    (WebKitGTK), which only the system's own Python can use, then with the one the app carries (Qt). It does what the
+    rest of the app needs of a pywebview window."""
 
     def __init__(self, url, title):
         """Open it. Raises OSError with the reason when this computer can't."""
-        packages = os.path.dirname(os.path.dirname(importlib.util.find_spec("webview").origin))
-        options = json.dumps({"url": url, "title": title, "storage": os.path.join(APP_DIR, "window"),
-                              "packages": packages})
+        options = {"url": url, "title": title, "storage": os.path.join(APP_DIR, "window"),
+                   "packages": os.path.dirname(os.path.dirname(importlib.util.find_spec("webview").origin))}
         script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "linux_window.py")
-        for python in ["/usr/bin/python3"] + ([] if install_location() else [sys.executable]):  # run from source: its own
+        ways = [("/usr/bin/python3", "gtk")]
+        if not install_location():  # run from source: this Python may have either
+            ways.append((sys.executable, "gtk"))
+        if importlib.util.find_spec("qtpy"):
+            ways.append((sys.executable, "qt"))
+        for python, gui in ways:
             if not os.path.exists(python):
                 continue
-            self.proc = subprocess.Popen([python, script, options], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                         text=True)
+            self.proc = subprocess.Popen([python, script, json.dumps({**options, "gui": gui})], text=True,
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             if self._reply().get("shown"):
                 return
             self.destroy()

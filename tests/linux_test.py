@@ -1,5 +1,5 @@
-"""Checks for the Linux app (app/server.py): the memory it counts, its AI engine download (a .tar.zst), replacing
-itself with an update, its entry in the applications menu, the Trash, and talking to its window's process.
+"""Checks for the Linux app (app/server.py): the memory and graphics card it finds, its AI engine download (a
+.tar.zst), replacing itself with an update, its entry in the applications menu, the Trash, and its window's process.
 No Linux needed: the system, the downloads and the window are stand-ins.
 
 Usage: .venv/bin/python tests/linux_test.py"""
@@ -77,10 +77,50 @@ plain = round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30)
 check("no list of memory blocks: the kernel's own figure", server.ram_gb() == plain, server.ram_gb())
 del server.open
 os.listdir = real_listdir
-server.ram_gb, server.disk_free_gb = (lambda: 48), (lambda path=None: 500)
-rows = server.machine_catalog([])
-check("a PC with 48 GB gets Nemotron Lightning, in the build for PCs",
-      [r["model"] for r in rows if r["recommended"]] == ["nemotron-3.5-lightning:30b-a3b"], rows)
+server.disk_free_gb = lambda path=None: 500
+
+
+def ranking(ram, *gpu):
+    """The recommended model, and the ones marked slow, on a PC with this much memory and this card (name, GB)."""
+    server.ram_gb = lambda: ram
+    server._gpu[:] = [{"vendor": "amd", "name": gpu[0], "vram_gb": gpu[1]} if gpu else None]
+    rows = server.machine_catalog([])
+    return [r["model"] for r in rows if r["recommended"]], {r["key"] for r in rows if r["slow_here"]}
+
+
+LIGHTNING, GRANITE = ["nemotron-3.5-lightning:30b-a3b"], ["granite4.2:8b"]
+check("48 GB, no card: Nemotron Lightning in the build for PCs, nothing marked", ranking(48) == (LIGHTNING, set()))
+check("a 16 GB card: Lightning is quick in main memory, Qwen doesn't fit the card",
+      ranking(48, "RX", 16) == (LIGHTNING, {"qwen-27b"}), ranking(48, "RX", 16))
+check("a 24 GB card: everything is quick", ranking(48, "RX", 24) == (LIGHTNING, set()), ranking(48, "RX", 24))
+check("a card nothing fits in: still recommends one", ranking(16, "RX", 4)[0] == GRANITE, ranking(16, "RX", 4))
+
+# ---- finding the card ----
+cards = os.path.join(TMP, "drm")
+for n, vram in (("card0", 512 * 2**20), ("card1", 16 * 2**30)):
+    for name, text in (("mem_info_vram_total", vram), ("vendor", "0x1002"), ("device", "0x747e")):
+        write(os.path.join(cards, n, "device", name), str(text))
+real_glob, real_run = server.glob.glob, subprocess.run
+server.glob.glob = lambda pattern: real_glob(pattern.replace("/sys/class/drm", cards))
+
+
+def no_nvidia(cmd, **kw):
+    raise FileNotFoundError(cmd[0])
+
+
+subprocess.run = no_nvidia
+server._gpu.clear()
+gpu = server.gpu_info()
+check("the card with the most memory", gpu and (gpu["vendor"], gpu["vram_gb"]) == ("amd", 16) and gpu["name"], gpu)
+server.shutil.rmtree(os.path.join(cards, "card1"))
+server._gpu.clear()
+check("graphics built into the processor don't count", server.gpu_info() is None)
+subprocess.run = lambda cmd, **kw: types.SimpleNamespace(stdout="NVIDIA GeForce RTX 4090, 24564\n")
+server._gpu.clear()
+check("an NVIDIA card", server.gpu_info() == {"vendor": "nvidia", "name": "NVIDIA GeForce RTX 4090", "vram_gb": 24},
+      server._gpu)
+server.glob.glob, subprocess.run = real_glob, real_run
+server._gpu[:] = [None]
 
 # ---- the AI engine: a .tar.zst with links in it, checked before it is unpacked ----
 src = os.path.join(TMP, "engine")
@@ -97,14 +137,28 @@ server.ENGINE_DIR = os.path.join(TMP, "settings", "ollama")
 server.ENGINE = os.path.join(server.ENGINE_DIR, "bin", "ollama")
 info = {"url": "https://example.com/ollama-linux-amd64.tar.zst", "bytes": len(data), "version": "v1",
         "sha256": hashlib.sha256(data).hexdigest()}
-server.engine_info = lambda: info
+rocm = os.path.join(TMP, "rocm")
+write(os.path.join(rocm, "lib", "ollama", "rocm", "libamdhip64.so"), "x")
+tar_of(packed, rocm)
+with open(packed, "rb") as f:
+    rocm_data = f.read()
+info["amd"] = {"url": "https://example.com/ollama-linux-amd64-rocm.tar.zst", "bytes": len(rocm_data),
+               "sha256": hashlib.sha256(rocm_data).hexdigest()}
+server.ENGINE_INFO = os.path.join(TMP, "engine.json")
+
+
+def publish():
+    write(server.ENGINE_INFO, json.dumps(info))
+
+
+publish()
 server.start_ollama = lambda: None
 server.downloads["engine"] = {}
 
 
 def fake_download(key, url, path, size, *_):
     with open(path, "wb") as f:
-        f.write(data)
+        f.write(rocm_data if "rocm" in url else data)
 
 
 server._download = fake_download
@@ -114,18 +168,29 @@ check("engine's links kept", os.path.islink(os.path.join(server.ENGINE_DIR, "lib
 check("engine found", server.ollama_locations() == (None, server.ENGINE), server.ollama_locations())
 check("engine download cleaned up", os.listdir(os.path.join(TMP, "settings")) == ["ollama"],
       os.listdir(os.path.join(TMP, "settings")))
+check("no AMD card: without AMD's libraries", server.engine_bytes(server.engine_info()) == len(data)
+      and not os.path.exists(os.path.join(server.ENGINE_DIR, "lib", "ollama", "rocm")))
+server._gpu[:] = [{"vendor": "amd", "name": "RX", "vram_gb": 16}]
+server.engine_worker("engine")
+check("an AMD card: its libraries unpacked over the engine", os.access(server.ENGINE, os.X_OK)
+      and os.path.exists(os.path.join(server.ENGINE_DIR, "lib", "ollama", "rocm", "libamdhip64.so")))
+check("and both downloads cleaned up", os.listdir(os.path.join(TMP, "settings")) == ["ollama"])
+server._gpu[:] = [None]
 info["sha256"] = "0" * 64
+publish()
 check("a damaged engine is refused", "damaged" in (raises(lambda: server.engine_worker("engine")) or ""))
 check("and the one that worked is still there", os.access(server.ENGINE, os.X_OK))
 
 # ---- updates ----
 package = {"url": "https://example.com/x.tar.gz", "bytes": 1, "sha256": "0" * 64}
-check("update.json with a Linux download", server.valid_update({"version": "9.0", "linux": package}))
-check("a broken Linux download is refused", not server.valid_update({"version": "9.0", "linux": {"url": "x"}}))
-server.updates["data"] = {"version": "999.0", "mac": package}
-check("no Linux download, no update offered", server.newer_app() is None)
-server.updates["data"] = {"version": "999.0", "linux": package}
-check("a Linux download is offered", server.newer_app() is not None)
+check("update.json with a Linux download", server.valid_update({"version": "9.0", "linux-x86_64": package}))
+check("a broken Linux download is refused", not server.valid_update({"version": "9.0", "linux-aarch64": {"url": "x"}}))
+real_machine = server.platform.machine
+server.updates["data"] = {"version": "999.0", "mac": package, "linux-aarch64": package}
+for machine, offered in (("x86_64", False), ("aarch64", True), ("riscv64", False)):
+    server.platform.machine = lambda: machine
+    check(f"an update with an ARM download, on {machine}", (server.newer_app() is not None) == offered)
+server.platform.machine = real_machine
 
 
 def app_folder(folder, version):
@@ -217,8 +282,16 @@ for line in sys.stdin:
     print(json.dumps({"folder": start + "/picked" if start else None}), flush=True)
 """
 real_popen = subprocess.Popen
-script = [WINDOW]
-subprocess.Popen = lambda cmd, **kw: real_popen([sys.executable, "-c", script[0]], **kw)
+script, tried = [WINDOW], []
+
+
+def fake_popen(cmd, **kw):
+    gui = json.loads(cmd[-1])["gui"]
+    tried.append((cmd[0], gui))
+    return real_popen([sys.executable, "-c", script[0] if gui == "gtk" or "qt" not in script[1:] else WINDOW], **kw)
+
+
+subprocess.Popen = fake_popen
 real_spec = server.importlib.util.find_spec
 server.importlib.util.find_spec = lambda name: types.SimpleNamespace(origin="/packages/webview/__init__.py")
 window = server.LinuxWindow("http://127.0.0.1:1/", "Survival LLM")
@@ -228,6 +301,12 @@ window.destroy()
 window.wait()
 check("folder picker after the window closed", window.create_file_dialog(None, directory="/home/me") is None)
 script[0] = "raise SystemExit('no WebKitGTK')"
+server.install_location = lambda: "/somewhere"
+script[1:] = ["qt"]
+tried.clear()
+server.LinuxWindow("x", "y").destroy()
+check("no WebKitGTK: a downloaded copy uses the Qt it carries", tried[-1] == (sys.executable, "qt"), tried)
+script[1:] = []
 check("no web view: says what to install", "gir1.2-webkit2" in (raises(lambda: server.LinuxWindow("x", "y"), OSError) or ""))
 subprocess.Popen = real_popen
 server.importlib.util.find_spec = real_spec
