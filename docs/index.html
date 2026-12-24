@@ -8,7 +8,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="brangus.io">
 <meta property="og:title" content="Survival LLM: an AI that still works when the internet doesn't">
-<meta property="og:description" content="A free AI assistant and survival library (1.5 million offline articles) that runs on your own computer, with no internet. Shows the source of every answer. Mac and Windows.">
+<meta property="og:description" content="A free AI assistant and survival library (1.5 million offline articles) that runs on your own computer, with no internet. Shows the source of every answer. Mac, Windows and Linux.">
 <meta property="og:url" content="https://www.brangus.io/survival-llm">
 <meta property="og:image" content="https://www.brangus.io/survival-llm/social-card.png">
 <meta property="og:image:width" content="1200">
@@ -83,6 +83,7 @@
     <div class="buttons">
       <a class="btn" id="dl-mac" href="#download">Download for Mac <span class="size">212 MB</span></a>
       <a class="btn" id="dl-win" href="#download">Download for Windows <span class="size">25 MB</span></a>
+      <a class="btn" id="dl-linux" href="#download">Download for Linux <span class="size">39 MB</span></a>
       <a class="btn secondary" id="dl-src" href="#source">Source code</a>
     </div>
     <p class="small" id="device-note">Free and open source. Set it up while you have internet; after that it needs none.</p>
@@ -105,7 +106,7 @@
     <tbody id="tiers">
       <tr><td>Mac with 128 GB or more memory</td><td>NVIDIA Nemotron 3.5 Super</td><td>21 of 22 right</td><td>80 GB</td></tr>
       <tr><td>Mac with 32–96 GB</td><td>Qwen3.8 27B</td><td>21 of 22 right</td><td>18 GB</td></tr>
-      <tr><td>Windows PC with 32 GB or more</td><td>NVIDIA Nemotron 3.5 Lightning</td><td>19 of 22 right</td><td>25 GB</td></tr>
+      <tr><td>Windows or Linux PC with 32 GB or more</td><td>NVIDIA Nemotron 3.5 Lightning</td><td>19 of 22 right</td><td>25 GB</td></tr>
       <tr><td>Mac or PC with 16–31 GB</td><td>IBM Granite 4.2 8B</td><td>14 of 22 right</td><td>6 GB</td></tr>
     </tbody>
   </table>
@@ -116,18 +117,21 @@
   <p class="small">Plus the library: a <span id="lib-full">9 GB</span> download for everything (19 GB once installed), or
     <span id="lib-lite">1.3 GB</span> (3 GB installed) without Wikipedia and iFixit. Free disk space needed: the model's
     size plus 5 GB, plus about 27 GB while the full library installs (10 GB for the smaller one).
-    Apple Silicon Macs (M1 or newer) with macOS 14 Sonoma or newer, and 64-bit Windows 10 or 11.</p>
+    Apple Silicon Macs (M1 or newer) with macOS 14 Sonoma or newer, 64-bit Windows 10 or 11, and 64-bit Linux
+    (Intel or AMD).</p>
 
   <h2>Set it up in three steps</h2>
   <p>Setup takes 20 minutes to about 2½ hours, depending on your computer and your internet speed. You only click for
     about 5 minutes; the rest is downloading.</p>
   <ol class="steps">
-    <li><strong>Download Survival LLM</strong> for <a id="dl-mac-2" href="#download">Mac</a> or <a id="dl-win-2" href="#download">Windows</a>
-      and unzip it. On Windows, right-click the zip and choose <em>Extract All</em>.</li>
+    <li><strong>Download Survival LLM</strong> for <a id="dl-mac-2" href="#download">Mac</a>, <a id="dl-win-2" href="#download">Windows</a>
+      or <a id="dl-linux-2" href="#download">Linux</a> and unzip it. On Windows, right-click the zip and choose <em>Extract All</em>.</li>
     <li><strong>Open it.</strong> On a Mac, double-click <em>Survival LLM</em>. On Windows, open the extracted folder and
-      double-click <em>Survival LLM.bat</em>.</li>
+      double-click <em>Survival LLM.bat</em>. On Linux, open the extracted folder, right-click <em>survival-llm</em> and
+      choose <em>Run as a Program</em> (or run <code>./survival-llm</code> in a terminal); after that it's in your
+      applications menu.</li>
     <li><strong>Follow the setup.</strong> Pick a library and an AI model on one screen (the best model for your computer
-      is already picked) and click <em>Download</em>. The app downloads the model, the library and, on Windows, the AI
+      is already picked) and click <em>Download</em>. The app downloads the model, the library and, on Windows and Linux, the AI
       engine (it's built into the Mac app). If your internet drops or you quit, it picks up where it left off. Let it
       finish while you're online.</li>
   </ol>
@@ -252,11 +256,13 @@
   const LINKS = {
     mac: REPO + "/releases/latest/download/Survival-LLM-mac.zip",
     windows: REPO + "/releases/latest/download/Survival-LLM-windows.zip",
+    linux: REPO + "/releases/latest/download/Survival-LLM-linux.tar.gz",
     repo: REPO,
   };
   const set = (id, url) => { const el = document.getElementById(id); if (el && url) el.href = url; };
   set("dl-mac", LINKS.mac); set("dl-mac-2", LINKS.mac);
   set("dl-win", LINKS.windows); set("dl-win-2", LINKS.windows);
+  set("dl-linux", LINKS.linux); set("dl-linux-2", LINKS.linux);
   set("tests-link", LINKS.repo + "#how-the-models-did");
   set("dl-src", LINKS.repo); set("repo-link", LINKS.repo); set("sources-link", LINKS.repo + "/blob/main/SOURCES.md");
   set("releases-link", LINKS.repo + "/releases");
@@ -265,11 +271,16 @@
   const ua = navigator.userAgent;
   const phone = /iPhone|iPad|Android/i.test(ua) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(ua));
   const win = /Windows/i.test(ua), mac = /Macintosh|Mac OS X/i.test(ua) && !phone;
+  const linux = /Linux/i.test(ua) && !phone;
   const macBtn = document.getElementById("dl-mac"), winBtn = document.getElementById("dl-win");
-  if (win) { winBtn.parentNode.insertBefore(winBtn, macBtn); macBtn.classList.add("secondary"); }
-  else if (mac) winBtn.classList.add("secondary");
+  const linuxBtn = document.getElementById("dl-linux");
+  const mine = win ? winBtn : mac ? macBtn : linux ? linuxBtn : null;
+  if (mine) {
+    mine.parentNode.prepend(mine);
+    for (const btn of [macBtn, winBtn, linuxBtn]) if (btn !== mine) btn.classList.add("secondary");
+  }
   if (phone) document.getElementById("device-note").textContent =
-    "Survival LLM runs on Mac and Windows computers, not phones. Open this page on your computer to download it.";
+    "Survival LLM runs on Mac, Windows and Linux computers, not phones. Open this page on your computer to download it.";
 </script>
 </body>
 </html>

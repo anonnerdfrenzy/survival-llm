@@ -1,14 +1,15 @@
 #!/bin/bash
-# Build the downloadable apps (run on a Mac with Xcode's command-line tools): a Mac app for Apple Silicon and a
-# Windows folder. Each bundles a portable Python (python-build-standalone), pywebview for the app window, and the
-# app code. The Mac app also carries Ollama (the AI engine); the Windows one downloads it on first use, since
-# Ollama for Windows is 1.6 GB. The AI model and the library are downloaded from inside the app.
-# Output: dist/Survival-LLM-mac.zip and dist/Survival-LLM-windows.zip
+# Build the downloadable apps (run on a Mac with Xcode's command-line tools): a Mac app for Apple Silicon, a Windows
+# folder and a Linux folder. Each bundles a portable Python (python-build-standalone), pywebview for the app window,
+# and the app code. The Mac app also carries Ollama (the AI engine); the others download it on first use, since
+# Ollama for them is 1.5 GB. The AI model and the library are downloaded from inside the app.
+# Output: dist/Survival-LLM-mac.zip, dist/Survival-LLM-windows.zip and dist/Survival-LLM-linux.tar.gz
 #   build.sh mac   only the Mac app (dist/mac and its zip), as bin/dev --release runs it
+#   build.sh linux only the Linux folder and its .tar.gz; runs on Linux too
 #   build.sh dev   only "Survival LLM Dev" in ~/Applications: the Mac app running the code in this folder (bin/dev)
 set -euo pipefail
 TARGET="${1:-all}"
-case "$TARGET" in all|mac|dev) ;; *) echo "usage: packaging/build.sh [mac|dev]" >&2; exit 2 ;; esac
+case "$TARGET" in all|mac|linux|dev) ;; *) echo "usage: packaging/build.sh [mac|linux|dev]" >&2; exit 2 ;; esac
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$HERE")"
@@ -23,6 +24,7 @@ OLLAMA_URL="https://github.com/ollama/ollama/releases/download/$OLLAMA_VERSION"
 PYWEBVIEW="pywebview==6.2.1"
 PYPDF="pypdf==6.19.0"  # reads the PDFs people add to their own files (pure Python, same for Mac and Windows)
 TRUSTSTORE="truststore==0.10.4"  # checks web certificates with the system's own store (pure Python)
+ZSTANDARD="zstandard==0.25.0"  # unpacks Ollama for Linux, a .tar.zst
 
 mkdir -p "$CACHE" "$DIST"
 
@@ -36,7 +38,7 @@ copy_app() {  # $1 = destination folder for the app code
   mkdir -p "$1/library" "$1/app/static"
   cp "$REPO/core.py" "$REPO/memory.py" "$1/"
   cp "$REPO/library/search.py" "$REPO/library/passages.py" "$REPO/library/myfiles.py" "$1/library/"
-  cp "$REPO/app/server.py" "$1/app/"
+  cp "$REPO/app/server.py" "$REPO/app/linux_window.py" "$1/app/"
   cp "$REPO/app/static/"* "$1/app/static/"
   cp "$REPO/LICENSE" "$REPO/README.md" "$REPO/SOURCES.md" "$1/"
   echo "$VERSION" > "$1/version.txt"  # the app compares it with the published update.json
@@ -50,6 +52,61 @@ fetch_ollama() {  # $1 = release file name; checked against Ollama's published c
   [ "$(shasum -a 256 "$CACHE/$file" | cut -d' ' -f1)" = "$want" ] || { echo "checksum mismatch: $file" >&2; exit 1; }
   echo "$CACHE/$file"
 }
+
+engine_json() {  # $1 = Ollama release file name, $2 = where to write it, $3 = a Python that runs here
+  # Where the app fetches Ollama on first use (checked against Ollama's published checksum).
+  local sums="$CACHE/ollama-sha256-$OLLAMA_VERSION.txt"
+  [ -f "$sums" ] || curl -L --fail -sS -o "$sums" "$OLLAMA_URL/sha256sum.txt"
+  "$3" - "$sums" "$OLLAMA_URL/$1" "$2" <<'PY'
+import json, sys, urllib.request
+sums, url, out = sys.argv[1:]
+name = url.rsplit("/", 1)[1]
+sha = next(line.split()[0] for line in open(sums) if line.split()[1] == "./" + name)
+size = int(urllib.request.urlopen(urllib.request.Request(url, method="HEAD")).headers["Content-Length"])
+json.dump({"url": url, "bytes": size, "sha256": sha, "version": url.split("/")[-2]}, open(out, "w"), indent=1)
+PY
+}
+
+host_python() {  # a Python that runs on this computer, for pip when building for another system
+  local triple
+  case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64) triple=aarch64-apple-darwin ;;
+    Linux-x86_64) triple=x86_64-unknown-linux-gnu ;;
+    Linux-aarch64) triple=aarch64-unknown-linux-gnu ;;
+    *) echo "can't build on $(uname -sm)" >&2; exit 1 ;;
+  esac
+  rm -rf "$CACHE/host-python"
+  mkdir -p "$CACHE/host-python"
+  tar -xzf "$(fetch_python "$triple")" -C "$CACHE/host-python"
+  echo "$CACHE/host-python/python/bin/python3"
+}
+
+# ---------- Linux (x64) ----------
+# The window uses the system's WebKitGTK through the system's own Python (app/linux_window.py), so nothing here is
+# compiled and it builds anywhere. Every package is plain Python except zstandard, whose Linux build is named.
+build_linux() {
+  local lin="$DIST/linux/survival-llm" py site
+  rm -rf "$DIST/linux"
+  mkdir -p "$lin"
+  py="$(host_python)"
+  tar -xzf "$(fetch_python x86_64-unknown-linux-gnu)" -C "$lin"
+  site="$lin/python/lib/python3.12/site-packages"
+  "$py" -m pip install -q --no-compile --disable-pip-version-check --target "$site" --no-deps \
+    "$PYWEBVIEW" "$PYPDF" "$TRUSTSTORE" proxy_tools bottle typing_extensions
+  "$py" -m pip install -q --no-compile --disable-pip-version-check --target "$site" --no-deps \
+    --platform manylinux2014_x86_64 --python-version 3.12 --implementation cp --only-binary=:all: "$ZSTANDARD"
+  copy_app "$lin/app"
+  engine_json ollama-linux-amd64.tar.zst "$lin/app/engine.json" "$py"
+  cp "$HERE/survival-llm.sh" "$lin/survival-llm"
+  chmod +x "$lin/survival-llm"
+  rm -f "$DIST/Survival-LLM-linux.tar.gz"
+  COPYFILE_DISABLE=1 tar -czf "$DIST/Survival-LLM-linux.tar.gz" -C "$DIST/linux" survival-llm  # no Mac ._ files
+}
+if [ "$TARGET" = linux ]; then
+  build_linux
+  ls -lh "$DIST/Survival-LLM-linux.tar.gz"
+  exit 0
+fi
 
 info_plist() {  # $1 = app name (also its executable's), $2 = bundle id
   cat <<EOF
@@ -141,20 +198,13 @@ WV2="$CACHE/MicrosoftEdgeWebview2Setup.exe"
 [ -f "$WV2" ] || curl -L --fail -sS -o "$WV2" "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 [ "$(head -c 2 "$WV2")" = "MZ" ] || { echo "not a Windows program: $WV2" >&2; rm -f "$WV2"; exit 1; }
 cp "$WV2" "$WIN/app/"
-# Where the app fetches Ollama on first use (checked against Ollama's published checksum).
-"$RES/python/bin/python3" - "$CACHE/ollama-sha256-$OLLAMA_VERSION.txt" "$OLLAMA_URL/ollama-windows-amd64.zip" \
-  "$WIN/app/engine.json" <<'PY'
-import json, sys, urllib.request
-sums, url, out = sys.argv[1:]
-name = url.rsplit("/", 1)[1]
-sha = next(line.split()[0] for line in open(sums) if line.split()[1] == "./" + name)
-size = int(urllib.request.urlopen(urllib.request.Request(url, method="HEAD")).headers["Content-Length"])
-json.dump({"url": url, "bytes": size, "sha256": sha, "version": url.split("/")[-2]}, open(out, "w"), indent=1)
-PY
+engine_json ollama-windows-amd64.zip "$WIN/app/engine.json" "$RES/python/bin/python3"
 # pythonw runs without a console window; this .bat only starts it and closes.
 printf '%s\r\n' \
   '@echo off' \
   'start "" /D "%USERPROFILE%" "%~dp0python\pythonw.exe" "%~dp0app\app\server.py"' > "$WIN/Survival LLM.bat"
 (cd "$DIST/windows" && rm -f "$DIST/Survival-LLM-windows.zip" && zip -qr "$DIST/Survival-LLM-windows.zip" "Survival LLM")
 
-ls -lh "$DIST"/*.zip
+build_linux
+
+ls -lh "$DIST"/*.zip "$DIST"/*.tar.gz
