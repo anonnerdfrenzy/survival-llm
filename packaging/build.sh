@@ -91,6 +91,18 @@ host_python() {  # a Python that runs on this computer, for pip when building fo
 # ---------- Linux (x64 and ARM) ----------
 # The window uses the system's WebKitGTK through the system's own Python, or else the Qt in here (app/linux_window.py).
 # Nothing is compiled, so both build anywhere: the packages are plain Python, or ready-made for the named processor.
+trim_python() {  # $1 = the python folder. Removes what the app never uses: libpython (the python3.12 program has
+                 # Python built in), Tcl/Tk and IDLE, pip, zstandard's CFFI backend (it loads the C one), and what
+                 # building C extensions needs.
+  local lib="$1/lib/python3.12"
+  [ -f "$1/bin/python3.12" ] && [ -d "$lib/site-packages/zstandard" ] || { echo "no Python in $1" >&2; exit 1; }
+  rm -rf "$1"/lib/libpython3* "$1"/lib/libtcl* "$1"/lib/tcl[0-9]* "$1"/lib/tk[0-9]* "$1"/lib/itcl[0-9]* \
+    "$1"/lib/thread[0-9]* "$1/lib/pkgconfig" "$1/include" "$1/share" \
+    "$1"/bin/2to3* "$1"/bin/idle3* "$1"/bin/pip* "$1"/bin/pydoc3* "$1"/bin/python3*-config \
+    "$lib/tkinter" "$lib/idlelib" "$lib/turtledemo" "$lib/lib2to3" "$lib/pydoc_data" "$lib/ensurepip" \
+    "$lib"/config-3.12-* "$lib"/lib-dynload/_tkinter.* "$lib"/site-packages/pip "$lib"/site-packages/pip-* \
+    "$lib"/site-packages/zstandard/_cffi.*
+}
 build_linux() {  # $1 = x86_64 or aarch64, $2 = a Python that runs here
   local lin="$DIST/linux-$1/survival-llm" py="$2" site glibc=34 engine=(ollama-linux-arm64.tar.zst)
   if [ "$1" = x86_64 ]; then engine=(ollama-linux-amd64.tar.zst ollama-linux-amd64-rocm.tar.zst); else glibc=39; fi
@@ -106,6 +118,7 @@ build_linux() {  # $1 = x86_64 or aarch64, $2 = a Python that runs here
     "$ZSTANDARD" "PySide6-Essentials==$PYSIDE" "PySide6-Addons==$PYSIDE" \
     "PySide6-WebEngine==$PYSIDE_WEB" "shiboken6==$PYSIDE"
   "$py" "$HERE/trim_qt.py" "$site/PySide6"
+  trim_python "$lin/python"
   copy_app "$lin/app"
   engine_json "$lin/app/engine.json" "$py" "${engine[@]}"
   cp "$HERE/survival-llm.sh" "$lin/survival-llm"
