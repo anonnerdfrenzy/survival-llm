@@ -1222,12 +1222,36 @@ def use_files_dir(folder):
 
 def pick_folder(start):
     """Ask the person to pick a folder in the system's own dialog; the path, or None if they cancel. Raises
-    LookupError when there's no app window to show it in (the app running in a browser)."""
+    LookupError when there's no app window to show it in (the app running in a browser) and, on Linux, no dialog
+    program."""
+    if sys.platform == "linux":
+        return linux_folder_dialog(start if os.path.isdir(start) else os.path.expanduser("~"))
     if not windows:
         raise LookupError("no window")
     import webview
     picked = windows[0].create_file_dialog(webview.FileDialog.FOLDER, directory=start if os.path.isdir(start) else "")
     return picked[0] if picked else None
+
+
+
+def linux_folder_dialog(start):
+    """The desktop's folder dialog on Linux, where the app runs in the browser: kdialog on KDE, otherwise zenity (GNOME,
+    Xfce and most others), whichever is installed. The path, or None if cancelled."""
+    kde = "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "")
+    for tool in ("kdialog", "zenity") if kde else ("zenity", "kdialog"):
+        program = shutil.which(tool)
+        if not program:
+            continue
+        if tool == "zenity":
+            args = ["--file-selection", "--directory", "--title=Survival LLM", f"--filename={start.rstrip('/')}/"]
+        else:
+            args = ["--getexistingdirectory", start, "--title", "Survival LLM"]
+        done = subprocess.run([program, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if done.returncode == 0:
+            return done.stdout.strip() or None
+        if done.returncode == 1:  # cancelled
+            return None
+    raise LookupError("no folder dialog")
 
 
 # ---------- first-run setup: the library, then the AI, in one go that finishes on its own ----------
@@ -2224,62 +2248,11 @@ def ensure_webview2():
     return False
 
 
-class LinuxWindow:
-    """The app's window on Linux: linux_window.py, in a process of its own. First with the system's web view
-    (WebKitGTK), which only the system's own Python can use, then with the one the app carries (Qt). It does what the
-    rest of the app needs of a pywebview window."""
-
-    def __init__(self, url, title):
-        """Open it. Raises OSError with the reason when this computer can't."""
-        options = {"url": url, "title": title, "storage": os.path.join(APP_DIR, "window"),
-                   "packages": os.path.dirname(os.path.dirname(importlib.util.find_spec("webview").origin))}
-        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "linux_window.py")
-        ways = [("/usr/bin/python3", "gtk")]
-        if not install_location():  # run from source: this Python may have either
-            ways.append((sys.executable, "gtk"))
-        if importlib.util.find_spec("qtpy"):
-            ways.append((sys.executable, "qt"))
-        for python, gui in ways:
-            if not os.path.exists(python):
-                continue
-            self.proc = subprocess.Popen([python, script, json.dumps({**options, "gui": gui})], text=True,
-                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-            if self._reply().get("shown"):
-                return
-            self.destroy()
-        raise OSError("it needs WebKitGTK and its Python bindings; on Ubuntu or Debian: "
-                      "sudo apt install python3-gi gir1.2-webkit2-4.1")
-
-    def _reply(self):
-        """The window's next message; {} once it is gone."""
-        for line in self.proc.stdout:
-            try:
-                reply = json.loads(line)
-            except ValueError:  # something a system library printed
-                continue
-            if isinstance(reply, dict):
-                return reply
-        return {}
-
-    def create_file_dialog(self, _kind, directory=""):
-        """The system's folder picker, as pywebview's window has it: a tuple with the path, or None."""
-        try:
-            os.write(self.proc.stdin.fileno(), (json.dumps({"folder": directory}) + "\n").encode())
-        except OSError:  # the window was just closed
-            return None
-        picked = self._reply().get("folder")
-        return (picked,) if picked else None
-
-    def wait(self):
-        self.proc.wait()
-
-    def destroy(self):
-        self.proc.terminate()
-
-
 def open_window(url):
     """Show the app in its own window (the system's built-in web view) until it is closed. False when this
-    computer can't (pywebview or the web view missing), so the caller falls back to the browser."""
+    computer can't (pywebview or the web view missing) and on Linux, so the caller uses the browser."""
+    if sys.platform == "linux":  # always the browser: no web view comes with every Linux desktop
+        return False
     try:
         import webview
     except ImportError:
@@ -2288,15 +2261,6 @@ def open_window(url):
         return False
     title = f"Survival LLM (dev: {DEV})" if DEV else "Survival LLM"
     try:
-        if sys.platform == "linux":
-            window = LinuxWindow(url, title)
-            quit_hooks.append(window.destroy)
-            windows.append(window)
-            try:
-                window.wait()
-            finally:
-                window.destroy()  # when something else ends the app, such as logging out
-            return True
         webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True  # source links go to the browser, not this window
         window = webview.create_window(title, url, width=1280, height=860, min_size=(420, 520), text_select=True)
         quit_hooks.append(window.destroy)
@@ -2321,7 +2285,7 @@ def add_to_menu():
     entry = "\n".join(["[Desktop Entry]", "Type=Application", "Name=Survival LLM",
                        "Comment=An offline AI assistant and survival library", f'Exec="{launcher}"',
                        "Icon=" + os.path.join(where, "app", "app", "static", "icon.svg").replace("\\", "\\\\"),
-                       "Terminal=false", "Categories=Utility;", "StartupWMClass=survival-llm", ""])
+                       "Terminal=false", "Categories=Utility;", ""])
     data = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
     path = os.path.join(data, "applications", "survival-llm.desktop")
     try:
