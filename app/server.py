@@ -2,7 +2,7 @@
 
 Run: python app/server.py   (opens your browser; listens on 127.0.0.1 only; works with Wi-Fi off)
 Runs models with Ollama (https://ollama.com): the app's own copy (inside the Mac app, or downloaded on first use
-on Windows), or one the person installed. Everything else is the Python standard library.
+on Windows and Linux), or one the person installed. Everything else is the Python standard library.
 """
 import atexit
 import base64
@@ -11,8 +11,10 @@ import ctypes
 import datetime
 import errno
 import filecmp
+import glob
 import hashlib
 import http.client
+import importlib.util
 import io
 import json
 import math
@@ -27,6 +29,7 @@ import ssl
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.error
@@ -59,10 +62,12 @@ TOKEN = secrets.token_urlsafe(16)
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png"}
 
-# Models the app offers. mac/win are Ollama names; min_ram is total memory in GB; gb is the download size.
+# Models the app offers. mac/win are Ollama names (win: Windows and Linux PCs, which run the same files); min_ram is
+# total memory in GB; gb is the download size. moe: a mixture of experts, of which only about 3 billion parameters work on
+# each word, so it is quick on a PC even from main memory; the others need a graphics card they fit in (quick_here).
 # Picks and blurbs come from evals/retrieval_eval.py (22 blackout and first-aid questions answered with the library).
 CATALOG = [
-    {"key": "nemotron-super", "name": "Nemotron 3.5 Super", "maker": "NVIDIA", "min_ram": 128,
+    {"key": "nemotron-super", "name": "Nemotron 3.5 Super", "maker": "NVIDIA", "min_ram": 128, "moe": True,
      "mac": "nemotron-3.5-super:120b-a12b-nvfp4", "win": "nemotron-3.5-super:120b-a12b", "gb": {"mac": 80, "win": 90},
      "blurb": {"mac": "The smartest option: knows the most and is the least likely to make things up. Quick on Apple Silicon.",
                "win": "The smartest option: knows the most and is the least likely to make things up. Needs a powerful PC."}},
@@ -70,7 +75,7 @@ CATALOG = [
      "mac": "qwen3.8:27b-mlx", "win": "qwen3.8:27b", "gb": {"mac": 18, "win": 18},
      "blurb": {"mac": "Careful and thorough: looks things up for every question. A great fit for 32-64 GB Macs.",
                "win": "Careful and thorough, but slow unless your PC has a graphics card with 24 GB of memory."}},
-    {"key": "nemotron-lightning", "name": "Nemotron 3.5 Lightning", "maker": "NVIDIA", "min_ram": 32,
+    {"key": "nemotron-lightning", "name": "Nemotron 3.5 Lightning", "maker": "NVIDIA", "min_ram": 32, "moe": True,
      "mac": "nemotron-3.5-lightning:30b-a3b-nvfp4", "win": "nemotron-3.5-lightning:30b-a3b", "gb": {"mac": 19, "win": 25},
      "blurb": {"mac": "The fastest: answers in a few seconds and saves battery. Sometimes misses details.",
                "win": "The best choice for most PCs: accurate and careful. Expect up to a minute per answer "
@@ -91,7 +96,7 @@ CATALOG = [
 # Order = what to recommend first, from the blind-judged tests in evals/ (README "How the models did").
 # Granite 4.2 3B was dropped: 5 of its 22 test answers could hurt someone, 2 of them fatally.
 # Nemotron Super needs 128 GB: macOS lets the GPU use about three quarters of memory, and the model is 80 GB.
-# Windows doesn't get it: its 90 GB build would run mostly on the processor, far too slowly.
+# PCs (Windows and Linux) don't get it: their 90 GB build would run mostly on the processor, far too slowly.
 PREFERENCE = {"mac": ["nemotron-super", "qwen-27b", "nemotron-lightning", "granite-8b", "gemma-e4b"],
               "win": ["nemotron-lightning", "qwen-27b", "granite-8b", "gemma-e4b"]}
 ALIASES = {"granite4.2": "granite-8b"}  # granite4.2:latest is the same 8B model
@@ -134,23 +139,24 @@ MAX_UPLOAD = 4 * 1024 ** 3
 my_files_checked = [0.0]  # when the folder was last looked at
 
 # Updates. Each release publishes update.json on the project's web page (packaging/make_update.py writes it):
-# {"version", "date", "notes": [...], "mac": {"url", "bytes", "sha256"}, "windows": {...}}. The app checks it once a
-# day while running (a plain request for a small file, nothing about the person) and when they press Check.
+# {"version", "date", "notes": [...], "mac": {"url", "bytes", "sha256"}, "windows": {...}, "linux-x86_64": {...}, "linux-aarch64": {...}}.
+# The app checks it once a day while running (a plain request for a small file, nothing about the person) and when they press Check.
 UPDATES_URL = os.environ.get("SURVIVAL_LLM_UPDATES") or "https://anonnerdfrenzy.github.io/survival-llm/update.json"
 DOWNLOAD_PAGE = "https://www.brangus.io/survival-llm"
 FIRST_PACKS = "2026-10-24"  # the library packs' version from before packs said which version they are
 UPDATE_FAILED = os.path.join(APP_DIR, "update-failed.txt")  # left by the Windows updater when it had to roll back
 updates = {"data": None, "checked": 0.0, "error": None}
 
-# The app's own Ollama. The Mac app carries it (Resources/ollama, next to the app code). On Windows it is 1.6 GB
-# with its graphics-card libraries, so it is downloaded on first use instead; build.sh writes engine.json with its
-# address and checksum. An Ollama that is already running is used as is.
+# The app's own Ollama. The Mac app carries it (Resources/ollama, next to the app code). On Windows and Linux it is
+# about 1.5 GB with its graphics-card libraries, so it is downloaded on first use instead (into ENGINE_DIR); build.sh
+# writes engine.json with its address and checksum. An Ollama that is already running is used as is.
 if sys.platform == "darwin":
     ENGINE = os.path.join(os.path.dirname(ROOT), "ollama", "ollama")
 elif os.name == "nt":
     ENGINE = os.path.join(os.environ.get("LOCALAPPDATA") or APP_DIR, "Survival LLM", "ollama", "ollama.exe")
 else:
-    ENGINE = None
+    ENGINE = os.path.join(APP_DIR, "ollama", "bin", "ollama")
+ENGINE_DIR = os.path.dirname(ENGINE) if sys.platform == "darwin" or os.name == "nt" else os.path.join(APP_DIR, "ollama")
 ENGINE_INFO = os.path.join(ROOT, "engine.json")
 
 
@@ -293,7 +299,7 @@ def my_name(path):
 
 
 def to_trash(path):
-    """Move a file to the Trash (Mac) or Recycle Bin (Windows), so removing one of their files can be undone."""
+    """Move a file to the Trash (Mac, Linux) or Recycle Bin (Windows), so removing one of their files can be undone."""
     if sys.platform == "darwin":
         try:
             from Foundation import NSURL, NSFileManager  # part of pywebview's macOS dependencies
@@ -311,8 +317,8 @@ def to_trash(path):
                   "$env:SURVIVAL_LLM_TRASH, 'AllDialogs', 'SendToRecycleBin')")  # asks before deleting for good
         subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], check=True, timeout=60,
                        env={**os.environ, "SURVIVAL_LLM_TRASH": path}, creationflags=0x08000000)  # no console window
-    else:
-        os.remove(path)
+    else:  # part of GLib, so any desktop has it; without it this fails rather than delete the file for good
+        subprocess.run(["gio", "trash", "--", path], check=True, capture_output=True, timeout=60)
 
 
 def open_folder(path):
@@ -337,7 +343,87 @@ def ram_gb():
         status.dwLength = ctypes.sizeof(MemoryStatus)
         ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
         return round(status.ullTotalPhys / 2**30)
+    try:  # Linux: the memory that is installed. sysconf leaves out what the kernel keeps for itself, so a 32 GB PC
+        # would count as 31 GB and miss the models for 32 GB.
+        blocks = "/sys/devices/system/memory"
+        with open(os.path.join(blocks, "block_size_bytes")) as f:
+            size = int(f.read(), 16)
+        online = 0
+        for name in os.listdir(blocks):
+            if re.fullmatch(r"memory\d+", name):
+                with open(os.path.join(blocks, name, "online")) as f:
+                    online += f.read().strip() == "1"
+        if online:
+            return round(size * online / 2**30)
+    except (OSError, ValueError):  # a Mac, or a Linux that doesn't list its memory (some virtual machines)
+        pass
     return round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30)
+
+
+_gpu = []  # cached: the card doesn't change while the app runs
+
+
+def gpu_info():
+    """On a Linux PC, the graphics card with the most memory of its own, as {"vendor", "name", "vram_gb"}, or None:
+    there is none, or this couldn't read it. Graphics built into the processor (under 2 GB of their own) don't count:
+    the AI engine leaves them alone. From PR #22, by milovanderlinden."""
+    if sys.platform != "linux":
+        return None
+    if _gpu:
+        return _gpu[0]
+    cards = []  # (bytes, vendor, name)
+    try:  # NVIDIA's driver comes with nvidia-smi
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=10).stdout
+        for line in out.splitlines():
+            name, _, mib = line.rpartition(",")
+            if mib.strip().isdigit():
+                cards.append((int(mib) * 2**20, "nvidia", name.strip()))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for path in glob.glob("/sys/class/drm/card*/device/mem_info_vram_total"):  # AMD: its driver says so here
+        try:
+            with open(path) as f:
+                cards.append((int(f.read()), "amd", pci_name(os.path.dirname(path))))
+        except (OSError, ValueError):
+            pass
+    size, vendor, name = max(cards, default=(0, "", ""))
+    _gpu.append({"vendor": vendor, "name": name or vendor.upper(), "vram_gb": round(size / 2**30)}
+                if size >= 2 * 2**30 else None)
+    return _gpu[0]
+
+
+def pci_name(device):
+    """A card's name from the system's list of them, such as "AMD Radeon RX 7700 XT / 7800 XT", or ""."""
+    try:
+        with open(os.path.join(device, "vendor")) as f:
+            vendor = f.read().strip()[2:]
+        with open(os.path.join(device, "device")) as f:
+            wanted = f.read().strip()[2:]
+    except OSError:
+        return ""
+    for path in ("/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids"):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                inside = False
+                for line in f:
+                    if line[:1] not in "\t#\n":
+                        inside = line.startswith(vendor + " ")
+                    elif inside and line.startswith(f"\t{wanted} "):
+                        name = line.split(None, 1)[1].strip()  # "Navi 32 [Radeon RX 7700 XT / 7800 XT]"
+                        return "AMD " + (name.split("[", 1)[1].rstrip("]") if "[" in name else name)
+        except OSError:
+            continue
+    return ""
+
+
+GPU_ROOM_GB = 5  # what a conversation needs beside the model: Granite 4.2 8B took 5 GB for its 32,768 tokens
+
+
+def quick_here(c, gb, gpu):
+    """Whether a model answers at a good speed on this computer. Only says no when it can tell: a Linux PC with a
+    graphics card the model doesn't fit in, unless it's a mixture of experts."""
+    return gpu is None or bool(c.get("moe")) or gb + GPU_ROOM_GB <= gpu["vram_gb"]
 
 
 def disk_free_bytes(path=None):
@@ -367,6 +453,7 @@ def disk_free_gb(path=None):
 
 
 def system_key():
+    """Which of a model's files this computer runs: "mac", or "win" for a PC, with Windows or Linux."""
     return "mac" if sys.platform == "darwin" else "win"
 
 
@@ -380,7 +467,7 @@ def catalog_entry(model):
 
 def machine_catalog(installed):
     """Catalog entries for this computer, marked with what fits its memory and disk, and what is installed."""
-    ram, disk, sys_key = ram_gb(), disk_free_gb(), system_key()
+    ram, disk, sys_key, gpu = ram_gb(), disk_free_gb(), system_key(), gpu_info()
     rows = []
     for key in PREFERENCE[sys_key]:
         c = next(c for c in CATALOG if c["key"] == key)
@@ -389,8 +476,10 @@ def machine_catalog(installed):
         rows.append({"key": key, "name": c["name"], "maker": c["maker"], "blurb": c["blurb"][sys_key],
                      "model": local_names[0] if local_names else c[sys_key], "gb": gb, "min_ram": c["min_ram"],
                      "fits": c["min_ram"] <= ram, "fits_disk": bool(local_names) or gb + DISK_MARGIN_GB <= disk,
-                     "installed": bool(local_names), "recommended": False})
-    best = next((r for r in rows if r["fits"] and r["fits_disk"]), None)
+                     "installed": bool(local_names), "recommended": False,
+                     "slow_here": not quick_here(c, gb, gpu), "vram_need": gb + GPU_ROOM_GB})
+    fitting = [r for r in rows if r["fits"] and r["fits_disk"]]
+    best = next((r for r in fitting if not r["slow_here"]), fitting[0] if fitting else None)
     if best:
         best["recommended"] = True
     return rows
@@ -449,7 +538,7 @@ def ollama_locations():
         apps = [os.path.join(base, "ollama app.exe")]
         bins = [ENGINE, os.path.join(base, "ollama.exe"), shutil.which("ollama")]
     else:
-        apps, bins = [], [shutil.which("ollama")]
+        apps, bins = [], [ENGINE, shutil.which("ollama"), "/usr/local/bin/ollama"]
     app = next((a for a in apps if a and os.path.exists(a)), None)
     binary = next((b for b in bins if b and os.path.exists(b)), None)
     return app, binary
@@ -501,12 +590,20 @@ def stop_engine():
 
 
 def engine_info():
-    """{"url", "bytes", "sha256", "version"} for downloading the app's own Ollama, when this build offers one."""
+    """{"url", "bytes", "sha256", "version", "addons"} for downloading the app's own Ollama, when this build offers
+    one. addons: more to unpack over it, which is Ollama's libraries for AMD cards on a computer with one."""
     try:
         with open(ENGINE_INFO) as f:
-            return json.load(f)
+            info = json.load(f)
     except (OSError, ValueError):
         return None
+    amd = info.get("amd") if (gpu_info() or {}).get("vendor") == "amd" else None
+    return {**info, "addons": [amd] if amd else []}
+
+
+def engine_bytes(info):
+    """The whole engine download, add-ons included."""
+    return info["bytes"] + sum(a["bytes"] for a in info.get("addons", []))
 
 
 engine_versions = {"own": [], "running": (0.0, None)}  # cached: this app's engine, and the running one (checked at most every 60 s)
@@ -553,9 +650,10 @@ def engine_too_old():
         return "This model needs a newer AI engine than the one Survival LLM installed. Pick another model under Model."
     have = f" (version {running['version']})" if running.get("version") else ""
     if own and running.get("version") and version_tuple(own) > version_tuple(running["version"]):
-        where = "in the menu bar" if sys.platform == "darwin" else "by the clock"
+        where = "its icon in the menu bar" if sys.platform == "darwin" else "its icon by the clock" if os.name == "nt" \
+            else "in a terminal: sudo systemctl stop ollama"
         return (f"This model needs a newer AI engine than the Ollama app running on this computer{have}. Quit Ollama "
-                f"(its icon {where}) and open Survival LLM again: it then uses its own engine (version {own}), which "
+                f"({where}) and open Survival LLM again: it then uses its own engine (version {own}), which "
                 "can download it. Or update Ollama at ollama.com/download.")
     return (f"This model needs a newer AI engine than the Ollama running on this computer{have}. Update Ollama at "
             "ollama.com/download, then try again.")
@@ -767,28 +865,41 @@ def _sha256(path):
 
 
 def engine_worker(key):
-    """Download and unpack the app's own Ollama (Windows), then start it."""
+    """Download and unpack the app's own Ollama (Windows and Linux), then start it."""
     info = engine_info()
     if not info or not ENGINE:
         raise RuntimeError("This version of the app can't download the AI engine. Install Ollama from ollama.com.")
-    need = info["bytes"] * 2.5 / 1e9 + DISK_MARGIN_GB  # the zip plus its unpacked copy, briefly at the same time
+    total = engine_bytes(info)
+    need = total * 3 / 1e9 + DISK_MARGIN_GB  # the download plus its unpacked copy, briefly at the same time
     if need > disk_free_gb():
         raise RuntimeError(f"Not enough free disk space: installing the AI engine needs about {need:.0f} GB free, "
                            f"and this computer has {disk_free_gb()} GB.")
-    folder = os.path.dirname(ENGINE)
-    zip_path, partial = folder + ".zip", folder + ".partial"
+    folder, partial = ENGINE_DIR, ENGINE_DIR + ".partial"
     os.makedirs(os.path.dirname(folder), exist_ok=True)
-    _download(key, info["url"], zip_path, info["bytes"])
-    if _sha256(zip_path) != info["sha256"]:
-        os.remove(zip_path)
-        raise RuntimeError("The AI engine download was damaged in transit. Try again.")
-    _update(key, status="unpacking", completed=info["bytes"], total=info["bytes"])
+    done, archives = 0, []
+    for n, part in enumerate([info, *info.get("addons", [])]):
+        path = folder + (f"-addon{n}" if n else "") + (".zip" if part["url"].endswith(".zip") else ".tar.zst")
+        _download(key, part["url"], path, part["bytes"], done, total)
+        if _sha256(path) != part["sha256"]:
+            os.remove(path)
+            raise RuntimeError("The AI engine download was damaged in transit. Try again.")
+        done += part["bytes"]
+        archives.append(path)
+    _update(key, status="unpacking", completed=total, total=total)
     shutil.rmtree(partial, ignore_errors=True)
-    with zipfile.ZipFile(zip_path) as z:
-        z.extractall(partial)
+    for path in archives:  # an add-on unpacks over the engine, into the same folders
+        if path.endswith(".zip"):
+            with zipfile.ZipFile(path) as z:
+                z.extractall(partial)
+        else:
+            import zstandard  # comes with the Linux app; Python 3.12 can't read .zst by itself
+            with open(path, "rb") as f, zstandard.ZstdDecompressor().stream_reader(f) as z, \
+                    tarfile.open(fileobj=z, mode="r|") as tar:
+                tar.extractall(partial, filter="data")
     shutil.rmtree(folder, ignore_errors=True)
     os.replace(partial, folder)
-    os.remove(zip_path)
+    for path in archives:
+        os.remove(path)
     ollama_started_at[0] = 0
     start_ollama()
 
@@ -1187,7 +1298,26 @@ def keep_awake():
     if os.name == "nt":  # for this thread, which runs the whole setup
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
         return lambda: ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
-    return lambda: None
+    # Linux: GNOME only listens to its own tool, other desktops to systemd's. Either holds for as long as the command it
+    # runs, which here waits for this app to be gone, so a crash can't leave the computer awake.
+    why = "Downloading the library and the AI model"
+    wait = ["/bin/sh", "-c", 'while kill -0 "$1" 2>/dev/null; do sleep 5; done', "survival-llm-awake", str(os.getpid())]
+    gnome = "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "") and shutil.which("gnome-session-inhibit")
+    try:
+        proc = subprocess.Popen(
+            [gnome, "--app-id", "survival-llm", "--reason", why, "--inhibit", "suspend", *wait] if gnome else
+            ["systemd-inhibit", "--what=idle", "--who=Survival LLM", f"--why={why}", *wait],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        return lambda: None
+
+    def let_sleep():
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)  # the tool and the command it runs
+        except OSError:
+            pass
+        proc.wait()
+    return let_sleep
 
 
 def run_setup_job(key, label, worker, args):
@@ -1291,7 +1421,7 @@ def valid_update(data):
     if not isinstance(data, dict) or not isinstance(data.get("version"), str) \
             or not re.fullmatch(r"\d+(\.\d+){0,3}", data["version"]):
         return False
-    for key in ("mac", "windows"):
+    for key in ("mac", "windows", "linux-x86_64", "linux-aarch64"):
         pkg = data.get(key)
         if pkg is not None and not (isinstance(pkg, dict) and isinstance(pkg.get("bytes"), int)
                                     and re.fullmatch(r"(https://|http://127\.0\.0\.1:)\S+", str(pkg.get("url", "")))
@@ -1368,6 +1498,8 @@ def installed_pack():
 
 
 def platform_key():
+    if sys.platform == "linux":  # named as uname -m does; None for a processor there is no download for
+        return {"x86_64": "linux-x86_64", "aarch64": "linux-aarch64"}.get(platform.machine())
     return "mac" if sys.platform == "darwin" else "windows" if os.name == "nt" else None
 
 
@@ -1417,10 +1549,12 @@ def original_path(path):
 
 
 def install_location():
-    """Where this copy of the app lives when it came from a download: the Mac app, or the Windows folder."""
+    """Where this copy of the app lives when it came from a download: the Mac app, or the Windows or Linux folder."""
     if sys.platform == "darwin" and ROOT.endswith(os.path.join("Contents", "Resources", "app")):
         return original_path(os.path.dirname(os.path.dirname(os.path.dirname(ROOT))))
     if os.name == "nt" and os.path.isfile(os.path.join(os.path.dirname(ROOT), "Survival LLM.bat")):
+        return os.path.dirname(ROOT)
+    if sys.platform == "linux" and os.path.isfile(os.path.join(os.path.dirname(ROOT), "survival-llm")):
         return os.path.dirname(ROOT)
     return None
 
@@ -1481,7 +1615,8 @@ def app_update_worker(key):
                            f"and this computer has {disk_free_gb()} GB.")
     work = os.path.join(APP_DIR, "update")
     os.makedirs(work, exist_ok=True)
-    zip_path = os.path.join(work, f"Survival-LLM-{re.sub(r'[^0-9.]', '', app['version'])}-{platform_key()}.zip")
+    zip_path = os.path.join(work, f"Survival-LLM-{re.sub(r'[^0-9.]', '', app['version'])}-{platform_key()}"
+                            + (".tar.gz" if sys.platform == "linux" else ".zip"))
     for name in os.listdir(work):  # a download of an older version
         if os.path.join(work, name) != zip_path:
             os.remove(os.path.join(work, name))
@@ -1491,7 +1626,8 @@ def app_update_worker(key):
         raise RuntimeError("The update was damaged in transit. Try again.")
     _update(key, status="unpacking", completed=pkg["bytes"], total=pkg["bytes"])
     where = install_location()
-    helper = install_mac(zip_path, where) if sys.platform == "darwin" else install_windows(zip_path, where)
+    install = install_mac if sys.platform == "darwin" else install_windows if os.name == "nt" else install_linux
+    helper = install(zip_path, where)
     os.remove(zip_path)
     try:
         os.rmdir(work)
@@ -1571,6 +1707,31 @@ def install_windows(zip_path, folder):
     return {"cmd": ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", script],
             "env": {**os.environ, "SLLM_PID": str(os.getpid()), "SLLM_DIR": folder, "SLLM_NEW": new,
                     "SLLM_OLD": folder + ".old", "SLLM_STAGING": staging, "SLLM_FAILED": UPDATE_FAILED}}
+
+
+def install_linux(tar_path, folder):
+    """Unpack the new version beside this one and swap them. A running program's files can be moved on Linux; the
+    helper starts the new version once this copy has quit, then deletes the old one."""
+    staging = os.path.join(os.path.dirname(folder), f".survival-llm-update-{uuid.uuid4().hex[:8]}")
+    new, old = os.path.join(staging, "survival-llm"), os.path.join(staging, "old")
+    try:
+        with tarfile.open(tar_path) as tar:
+            tar.extractall(staging, filter="data")
+        if not all(os.access(os.path.join(new, *p), os.X_OK) for p in (["survival-llm"], ["python", "bin", "python3"])):
+            raise RuntimeError("The update didn't contain the app, so it wasn't installed.")
+        os.rename(folder, old)
+        try:
+            os.rename(new, folder)
+        except OSError:
+            os.rename(old, folder)
+            raise
+    except BaseException:
+        if os.path.exists(folder):  # else the old version is still in there, and it is the only copy
+            shutil.rmtree(staging, ignore_errors=True)
+        raise
+    wait = ('n=0; while kill -0 "$1" 2>/dev/null; do n=$((n+1)); [ $n -gt 300 ] && kill -9 "$1"; sleep 0.2; done; '
+            'rm -rf "$3"; exec "$2/survival-llm"')  # a minute at most, then it stops the old copy
+    return {"cmd": ["/bin/sh", "-c", wait, "survival-llm-update", str(os.getpid()), folder, staging]}
 
 
 def restart_into(helper):
@@ -1696,7 +1857,7 @@ class Handler(BaseHTTPRequestHandler):
         return {
             "ollama": models is not None, "ollama_installed": bool(app or binary), "ollama_starting": ollama_starting(),
             "engine": {"downloadable": bool(info and ENGINE and not (app or binary)),
-                       "gb": round(info["bytes"] / 1e9, 1) if info else None,
+                       "gb": round(engine_bytes(info) / 1e9, 1) if info else None,
                        "running": running_engine() if models is not None else None},
             "models": [{"model": m, "name": friendly_name(m), "tested": bool(catalog_entry(m))} for m in chat_models],
             "default_model": best or (chat_models or [None])[0],
@@ -1713,7 +1874,8 @@ class Handler(BaseHTTPRequestHandler):
             "my_files": {"ready": mine, "busy": myfiles.progress["busy"]},
             "version": VERSION, "dev": DEV,
             "update": {"app": (newer_app() or {}).get("version"), "library": newer_library()},
-            "machine": {"os": "macOS" if sys.platform == "darwin" else platform.system(), "ram_gb": ram_gb()},
+            "machine": {"os": "macOS" if sys.platform == "darwin" else platform.system(), "ram_gb": ram_gb(),
+                        "gpu": gpu_info()},
             "topics": TOPICS}
 
     def do_POST(self):
@@ -2062,6 +2224,59 @@ def ensure_webview2():
     return False
 
 
+class LinuxWindow:
+    """The app's window on Linux: linux_window.py, in a process of its own. First with the system's web view
+    (WebKitGTK), which only the system's own Python can use, then with the one the app carries (Qt). It does what the
+    rest of the app needs of a pywebview window."""
+
+    def __init__(self, url, title):
+        """Open it. Raises OSError with the reason when this computer can't."""
+        options = {"url": url, "title": title, "storage": os.path.join(APP_DIR, "window"),
+                   "packages": os.path.dirname(os.path.dirname(importlib.util.find_spec("webview").origin))}
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "linux_window.py")
+        ways = [("/usr/bin/python3", "gtk")]
+        if not install_location():  # run from source: this Python may have either
+            ways.append((sys.executable, "gtk"))
+        if importlib.util.find_spec("qtpy"):
+            ways.append((sys.executable, "qt"))
+        for python, gui in ways:
+            if not os.path.exists(python):
+                continue
+            self.proc = subprocess.Popen([python, script, json.dumps({**options, "gui": gui})], text=True,
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            if self._reply().get("shown"):
+                return
+            self.destroy()
+        raise OSError("it needs WebKitGTK and its Python bindings; on Ubuntu or Debian: "
+                      "sudo apt install python3-gi gir1.2-webkit2-4.1")
+
+    def _reply(self):
+        """The window's next message; {} once it is gone."""
+        for line in self.proc.stdout:
+            try:
+                reply = json.loads(line)
+            except ValueError:  # something a system library printed
+                continue
+            if isinstance(reply, dict):
+                return reply
+        return {}
+
+    def create_file_dialog(self, _kind, directory=""):
+        """The system's folder picker, as pywebview's window has it: a tuple with the path, or None."""
+        try:
+            os.write(self.proc.stdin.fileno(), (json.dumps({"folder": directory}) + "\n").encode())
+        except OSError:  # the window was just closed
+            return None
+        picked = self._reply().get("folder")
+        return (picked,) if picked else None
+
+    def wait(self):
+        self.proc.wait()
+
+    def destroy(self):
+        self.proc.terminate()
+
+
 def open_window(url):
     """Show the app in its own window (the system's built-in web view) until it is closed. False when this
     computer can't (pywebview or the web view missing), so the caller falls back to the browser."""
@@ -2071,10 +2286,19 @@ def open_window(url):
         return False
     if os.name == "nt" and not ensure_webview2():
         return False
+    title = f"Survival LLM (dev: {DEV})" if DEV else "Survival LLM"
     try:
+        if sys.platform == "linux":
+            window = LinuxWindow(url, title)
+            quit_hooks.append(window.destroy)
+            windows.append(window)
+            try:
+                window.wait()
+            finally:
+                window.destroy()  # when something else ends the app, such as logging out
+            return True
         webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True  # source links go to the browser, not this window
-        window = webview.create_window(f"Survival LLM (dev: {DEV})" if DEV else "Survival LLM", url, width=1280,
-                                       height=860, min_size=(420, 520), text_select=True)
+        window = webview.create_window(title, url, width=1280, height=860, min_size=(420, 520), text_select=True)
         quit_hooks.append(window.destroy)
         windows.append(window)
         webview.start(gui="edgechromium" if os.name == "nt" else None, private_mode=False,
@@ -2083,6 +2307,33 @@ def open_window(url):
     except Exception as exc:  # e.g. no WebView2 on an old Windows 10
         print(f"Couldn't open a window ({exc}); using the browser instead.", flush=True)
         return False
+
+
+def add_to_menu():
+    """On Linux, list a downloaded copy in the applications menu, since most file managers won't start a program from
+    its folder. Written again when the folder has moved."""
+    where = install_location() if sys.platform == "linux" else None
+    if not where:
+        return
+    # The Desktop Entry rules: a quoted path, with \\ before what a shell would read, that doubled again as in any
+    # value, and %% for a percent sign.
+    launcher = re.sub(r'(["`$\\])', r"\\\1", os.path.join(where, "survival-llm")).replace("\\", "\\\\").replace("%", "%%")
+    entry = "\n".join(["[Desktop Entry]", "Type=Application", "Name=Survival LLM",
+                       "Comment=An offline AI assistant and survival library", f'Exec="{launcher}"',
+                       "Icon=" + os.path.join(where, "app", "app", "static", "icon.svg").replace("\\", "\\\\"),
+                       "Terminal=false", "Categories=Utility;", "StartupWMClass=survival-llm", ""])
+    data = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    path = os.path.join(data, "applications", "survival-llm.desktop")
+    try:
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                if f.read() == entry:
+                    return
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(entry)
+    except (OSError, ValueError) as exc:
+        print(f"Couldn't add Survival LLM to the applications menu ({exc}).", flush=True)
 
 
 class QuietServer(ThreadingHTTPServer):
@@ -2129,6 +2380,7 @@ if __name__ == "__main__":
         pass  # not there, or holding a download
     print(f"{datetime.datetime.now():%Y-%m-%d %H:%M} Survival LLM {VERSION}{f' (dev: {DEV})' if DEV else ''} is running at "
           f"{url}", flush=True)  # the date tells one run's lines in app.log from the next
+    add_to_menu()
     check_my_files()  # files put in the folder while the app was closed
     threading.Thread(target=auto_check_updates, daemon=True).start()
     if setup_plan():  # quit in the middle of the first-run downloads: carry on where they stopped

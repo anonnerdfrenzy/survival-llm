@@ -30,8 +30,17 @@ your computer and internet speed (the biggest AI model is 80 GB); you only click
 2. Open the extracted **Survival LLM** folder and double-click **Survival LLM.bat**. If Windows says it protected
    your PC, click **More info**, then **Run anyway**.
 
+**Linux** (64-bit; developed on Ubuntu 26.04)
+1. Download `Survival-LLM-linux-x86_64.tar.gz` (Intel and AMD processors) or `Survival-LLM-linux-aarch64.tar.gz` (ARM)
+   and extract it to a folder where it can stay: double-click it, or run `tar -xzf` and its name in a terminal.
+2. In the extracted **survival-llm** folder, right-click the file **survival-llm** and choose **Run as a Program**, or
+   run `./survival-llm` in a terminal. After the first time, open **Survival LLM** from your applications menu.
+
+   Its window uses the system's WebKitGTK, or the Qt that comes with the app when WebKitGTK isn't there. If neither
+   works, the app opens in your web browser and works the same; the log, `~/.survival-llm/app.log`, says why.
+
 **Then** the app opens in its own window and walks you through setup:
-1. **AI engine:** built into the Mac app. On Windows, one click downloads it (Ollama, 1.6 GB).
+1. **AI engine:** built into the Mac app. On Windows and Linux, one click downloads it (Ollama, 1.6 or 1.5 GB).
 2. **AI model:** it suggests the best one for your computer's memory (below) and downloads it.
 3. **Library:** "Everything" (8.8 GB download) or "Essentials" (1.3 GB, without Wikipedia and iFixit).
 
@@ -46,6 +55,8 @@ Switch or move the library) shows where the library is: in `~/Survival LLM Libra
 in the app's settings folder unless you moved it. Your own files are in `~/Survival LLM Files` unless you picked
 another folder; keep it if you want them. The app's own settings are in `~/Library/Application Support/Survival LLM`
 on a Mac, and in `%APPDATA%\Survival LLM` plus the AI engine and library in `%LOCALAPPDATA%\Survival LLM` on Windows.
+On Linux, settings, engine and library are all in `~/.survival-llm`, and the applications menu entry is
+`~/.local/share/applications/survival-llm.desktop`.
 
 ## Which model your computer gets
 
@@ -55,10 +66,17 @@ The app checks your memory and suggests a model. More memory, smarter model.
 |---|---|---|
 | Mac with 128 GB or more | NVIDIA Nemotron 3.5 Super (`nemotron-3.5-super:120b-a12b-nvfp4`) | 80 GB |
 | Mac with 32-96 GB | Qwen3.8 27B (`qwen3.8:27b-mlx`) | 18 GB |
-| Windows PC with 32 GB or more | NVIDIA Nemotron 3.5 Lightning (`nemotron-3.5-lightning:30b-a3b`) | 25 GB |
+| Windows or Linux PC with 32 GB or more | NVIDIA Nemotron 3.5 Lightning (`nemotron-3.5-lightning:30b-a3b`) | 25 GB |
 | Mac or PC with 16-31 GB | IBM Granite 4.2 8B (`granite4.2:8b`) | 6 GB |
 
 Nemotron Super needs 128 GB because macOS lets the graphics side use only about three quarters of memory.
+
+Linux PCs run the same model files as Windows ones. The AI engine uses an NVIDIA card through CUDA, an
+AMD card through ROCm (a 1 GB download more, only on computers with one), and others through Vulkan. The app names the
+card it found and marks models that would be slow because they don't fit in its memory. The engine leaves
+graphics built into the processor alone. Ollama's `OLLAMA_IGPU_ENABLE=1` turns them on, which can be faster, but they
+share the computer's memory with everything else on the screen: only use it with a model that leaves plenty free, or the
+desktop can crash.
 
 Gemma 4 E4B (`gemma4`, 10 GB) is offered as a faster option for 16 GB computers. Computers with 8 GB can
 still search the library; no model we tested was both small enough and safe enough to recommend for them.
@@ -90,7 +108,7 @@ the table as a comparison between models, not a guarantee for the version you do
 
 \* On an M4 Max MacBook Pro (128 GB), Ollama 0.40.9. Qwen3.8 27B was tested as mlx-community's 4-bit build
 (`local-ai2` in `evals/results`); the app downloads Ollama's NVFP4 build of the same model. Nemotron Super appears
-there as `local-ai1` (the same model with the app's settings). Windows downloads a different file of Nemotron
+there as `local-ai1` (the same model with the app's settings). Windows and Linux download a different file of Nemotron
 Lightning (Q4_K_M) than the Mac build tested here. Accuracy is the share of points on a 0-3 scale per answer; "harmful"
 means following it could hurt someone. Granite 4.2 3B, first planned for 8 GB computers, is not offered: it
 told people not to use a tourniquet on an arm and to stay 3 feet from a downed power line (the guidance is 35).
@@ -135,7 +153,7 @@ python3 chat.py "How long is fridge food safe in a blackout?"   # terminal; --mo
 
 The library is looked up at `$SURVIVAL_LLM_LIBRARY`, then the folder picked in the app (`library_dir` in its
 `settings.json`), then `~/Survival LLM Library`, then `library.noindex/` next to the code; a new one goes in the app's
-settings folder (`Library.noindex` on a Mac, `%LOCALAPPDATA%\Survival LLM\Library` on Windows).
+settings folder (`Library.noindex` on a Mac, `%LOCALAPPDATA%\Survival LLM\Library` on Windows, `~/.survival-llm/Library` on Linux).
 Without a built-in engine, the app uses an Ollama you have installed (`ollama serve`).
 
 `python3 tests/run_all.py` checks memory and the handling of what models write (forget requests, notes about different
@@ -188,19 +206,23 @@ Packs carry a date (`--version`, default today); installed copies offer a pack w
 ## Package the apps
 
 ```bash
-packaging/build.sh     # dist/Survival-LLM-mac.zip and dist/Survival-LLM-windows.zip (needs Xcode's command-line tools)
-gh release create "v$(cat packaging/VERSION)" dist/Survival-LLM-mac.zip dist/Survival-LLM-windows.zip
+packaging/build.sh     # the Mac, Windows and Linux downloads, in dist/ (needs a Mac with Xcode's command-line tools)
+packaging/build.sh linux                            # only the Linux downloads; works on Linux too
+gh release create "v$(cat packaging/VERSION)" dist/Survival-LLM-mac.zip dist/Survival-LLM-windows.zip dist/Survival-LLM-linux-*.tar.gz
 python3 packaging/make_update.py "What's new" "..."   # writes docs/update.json; publish docs/ afterwards
 ```
 
 Set the version in `packaging/VERSION` first. Installed copies read `docs/update.json` from the project's web page,
-download the zip for their system, check its size and SHA-256, and replace themselves with it.
+download the file for their system, check its size and SHA-256, and replace themselves with it.
 
 The Mac app bundles a portable Python, pywebview for its window, and Ollama. The Windows app bundles Python and
-pywebview and downloads Ollama on first use (it is 1.6 GB with its graphics-card libraries).
+pywebview and downloads Ollama on first use (it is 1.6 GB with its graphics-card libraries). The Linux app does the
+same, and shows its window with the system's own WebKitGTK or the Qt it bundles (`app/linux_window.py`).
 
 ## License
 
 Code: MIT ([LICENSE](LICENSE)). Library content keeps the license of its source ([SOURCES.md](SOURCES.md)).
+The Linux downloads include Qt and PySide6, unmodified, under the LGPL v3 ([source](https://code.qt.io/)); they are
+ordinary files in `python/lib/python3.12/site-packages/PySide6`, which you can replace with your own build.
 
 AI models make mistakes. Every answer shows its sources so you can check.
