@@ -73,9 +73,11 @@ Nemotron Super needs 128 GB because macOS lets the graphics side use only about 
 
 Linux PCs run the same model files as Windows ones. The AI engine uses an NVIDIA card through CUDA, an
 AMD card through ROCm (a 1 GB download more, only on computers with one), and others through Vulkan. The app names the
-card it found and marks models that would be slow because they don't fit in its memory. The engine leaves graphics built into the processor alone unless you start the app with
-`OLLAMA_IGPU_ENABLE=1 ./survival-llm`. That can help a lot: on a Ryzen AI 9 HX 370 (Radeon 890M), Granite 4.2 8B read
-articles about 4 times as fast and began a library answer after 75 seconds instead of 219.
+card it found and marks models that would be slow because they don't fit in its memory. The engine leaves
+graphics built into the processor alone. Ollama's `OLLAMA_IGPU_ENABLE=1` turns them on, but don't use it with a model
+that nearly fills the graphics memory, which the desktop shares: on a Ryzen AI 9 HX 370 (Radeon 890M, 48 GB), it sped up
+Granite 4.2 8B, but loading Nemotron 3.5 Lightning crashed the desktop and closed every open program. On the processor
+alone, Lightning began its first library answer there after 69 seconds, loading included.
 
 Gemma 4 E4B (`gemma4`, 10 GB) is offered as a faster option for 16 GB computers. Computers with 8 GB can
 still search the library; no model we tested was both small enough and safe enough to recommend for them.
