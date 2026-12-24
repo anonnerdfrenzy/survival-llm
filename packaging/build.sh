@@ -1,8 +1,9 @@
 #!/bin/bash
 # Build the downloadable apps (run on a Mac with Xcode's command-line tools): a Mac app for Apple Silicon, a Windows
-# folder and Linux folders for Intel/AMD and ARM processors. Each bundles a portable Python (python-build-standalone), pywebview for the app window,
-# and the app code. The Mac app also carries Ollama (the AI engine); the others download it on first use, since
-# Ollama for them is 1.5 GB. The AI model and the library are downloaded from inside the app.
+# folder and Linux folders for Intel/AMD and ARM processors. Each bundles a portable Python (python-build-standalone) and
+# the app code; the Mac and Windows ones also pywebview for the app window (on Linux the app opens in the browser). The
+# Mac app also carries Ollama (the AI engine); the others download it on first use, since Ollama for them is 1.5 GB.
+# The AI model and the library are downloaded from inside the app.
 # Output: dist/Survival-LLM-mac.zip, dist/Survival-LLM-windows.zip and dist/Survival-LLM-linux-{x86_64,aarch64}.tar.gz
 #   build.sh mac   only the Mac app (dist/mac and its zip), as bin/dev --release runs it
 #   build.sh linux only the Linux downloads; runs on Linux too
@@ -25,7 +26,6 @@ PYWEBVIEW="pywebview==6.2.1"
 PYPDF="pypdf==6.19.0"  # reads the PDFs people add to their own files (pure Python, same for Mac and Windows)
 TRUSTSTORE="truststore==0.10.4"  # checks web certificates with the system's own store (pure Python)
 ZSTANDARD="zstandard==0.26.0"  # unpacks Ollama for Linux, a .tar.zst
-PYSIDE="6.12.1" PYSIDE_WEB="6.12.1.140"  # Qt (LGPL), the Linux app's window on a system without WebKitGTK
 
 mkdir -p "$CACHE" "$DIST"
 
@@ -39,7 +39,7 @@ copy_app() {  # $1 = destination folder for the app code
   mkdir -p "$1/library" "$1/app/static"
   cp "$REPO/core.py" "$REPO/memory.py" "$1/"
   cp "$REPO/library/search.py" "$REPO/library/passages.py" "$REPO/library/myfiles.py" "$1/library/"
-  cp "$REPO/app/server.py" "$REPO/app/linux_window.py" "$1/app/"
+  cp "$REPO/app/server.py" "$1/app/"
   cp "$REPO/app/static/"* "$1/app/static/"
   cp "$REPO/LICENSE" "$REPO/README.md" "$REPO/SOURCES.md" "$1/"
   echo "$VERSION" > "$1/version.txt"  # the app compares it with the published update.json
@@ -89,8 +89,8 @@ host_python() {  # a Python that runs on this computer, for pip when building fo
 }
 
 # ---------- Linux (x64 and ARM) ----------
-# The window uses the system's WebKitGTK through the system's own Python, or else the Qt in here (app/linux_window.py).
-# Nothing is compiled, so both build anywhere: the packages are plain Python, or ready-made for the named processor.
+# No app window: the app opens in the browser. Nothing is compiled, so both build anywhere: the packages are plain
+# Python, or ready-made for the named processor.
 build_linux() {  # $1 = x86_64 or aarch64, $2 = a Python that runs here
   local lin="$DIST/linux-$1/survival-llm" py="$2" site glibc=34 engine=(ollama-linux-arm64.tar.zst)
   if [ "$1" = x86_64 ]; then engine=(ollama-linux-amd64.tar.zst ollama-linux-amd64-rocm.tar.zst); else glibc=39; fi
@@ -99,13 +99,11 @@ build_linux() {  # $1 = x86_64 or aarch64, $2 = a Python that runs here
   tar -xzf "$(fetch_python "$1-unknown-linux-gnu")" -C "$lin"
   site="$lin/python/lib/python3.12/site-packages"
   "$py" -m pip install -q --no-compile --disable-pip-version-check --target "$site" --no-deps \
-    "$PYWEBVIEW" "$PYPDF" "$TRUSTSTORE" proxy_tools bottle typing_extensions QtPy packaging
+    "$PYPDF" "$TRUSTSTORE"
   "$py" -m pip install -q --no-compile --disable-pip-version-check --target "$site" --no-deps --upgrade \
     --platform "manylinux2014_$1" --platform "manylinux_2_${glibc}_$1" --python-version 3.12 --implementation cp \
     --abi cp312 --abi abi3 --only-binary=:all: \
-    "$ZSTANDARD" "PySide6-Essentials==$PYSIDE" "PySide6-Addons==$PYSIDE" \
-    "PySide6-WebEngine==$PYSIDE_WEB" "shiboken6==$PYSIDE"
-  "$py" "$HERE/trim_qt.py" "$site/PySide6"
+    "$ZSTANDARD"
   copy_app "$lin/app"
   engine_json "$lin/app/engine.json" "$py" "${engine[@]}"
   cp "$HERE/survival-llm.sh" "$lin/survival-llm"

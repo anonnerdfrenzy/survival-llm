@@ -1,6 +1,6 @@
 """Checks for the Linux app (app/server.py): the memory and graphics card it finds, its AI engine download (a
-.tar.zst), replacing itself with an update, its entry in the applications menu, the Trash, and its window's process.
-No Linux needed: the system, the downloads and the window are stand-ins.
+.tar.zst), replacing itself with an update, its entry in the applications menu, the Trash, and its folder dialog.
+No Linux needed: the system, the downloads and the dialogs are stand-ins.
 
 Usage: .venv/bin/python tests/linux_test.py"""
 import hashlib
@@ -273,43 +273,38 @@ subprocess.run = missing
 check("without a Trash it says so and keeps the file", raises(lambda: server.to_trash(mine)) and os.path.exists(mine))
 subprocess.run = real_run
 
-# ---- the window: a process that says when it is up, then answers the folder picker ----
-WINDOW = """import json, sys
-print("a system library's chatter")
-print(json.dumps({"shown": True}), flush=True)
-for line in sys.stdin:
-    start = json.loads(line)["folder"]
-    print(json.dumps({"folder": start + "/picked" if start else None}), flush=True)
-"""
-real_popen = subprocess.Popen
-script, tried = [WINDOW], []
+# ---- no app window: the browser, and the desktop's own folder dialog ----
+check("no window: the browser instead", server.open_window("http://127.0.0.1:1/") is False)
+dialogs, answers = [], {}
 
 
-def fake_popen(cmd, **kw):
-    gui = json.loads(cmd[-1])["gui"]
-    tried.append((cmd[0], gui))
-    return real_popen([sys.executable, "-c", script[0] if gui == "gtk" or "qt" not in script[1:] else WINDOW], **kw)
+def fake_dialog(cmd, **kw):
+    dialogs.append(cmd)
+    code, out = answers[os.path.basename(cmd[0])]
+    return types.SimpleNamespace(returncode=code, stdout=out)
 
 
-subprocess.Popen = fake_popen
-real_spec = server.importlib.util.find_spec
-server.importlib.util.find_spec = lambda name: types.SimpleNamespace(origin="/packages/webview/__init__.py")
-window = server.LinuxWindow("http://127.0.0.1:1/", "Survival LLM")
-check("folder picked", window.create_file_dialog(None, directory="/home/me") == ("/home/me/picked",))
-check("folder picker cancelled", window.create_file_dialog(None, directory="") is None)
-window.destroy()
-window.wait()
-check("folder picker after the window closed", window.create_file_dialog(None, directory="/home/me") is None)
-script[0] = "raise SystemExit('no WebKitGTK')"
-server.install_location = lambda: "/somewhere"
-script[1:] = ["qt"]
-tried.clear()
-server.LinuxWindow("x", "y").destroy()
-check("no WebKitGTK: a downloaded copy uses the Qt it carries", tried[-1] == (sys.executable, "qt"), tried)
-script[1:] = []
-check("no web view: says what to install", "gir1.2-webkit2" in (raises(lambda: server.LinuxWindow("x", "y"), OSError) or ""))
-subprocess.Popen = real_popen
-server.importlib.util.find_spec = real_spec
+real_which = server.shutil.which
+subprocess.run = fake_dialog
+installed = {"zenity", "kdialog"}
+server.shutil.which = lambda name: (f"/usr/bin/{name}" if name in installed else None) \
+    if name in ("zenity", "kdialog") else real_which(name)
+answers.update(zenity=(0, "/home/me/picked\n"), kdialog=(0, "/home/me/kde\n"))
+os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+check("folder picked with zenity", server.pick_folder(TMP) == "/home/me/picked", dialogs)
+check("zenity starts in the folder", f"--filename={TMP}/" in dialogs[-1], dialogs[-1])
+check("no such folder: starts in home", server.pick_folder("/nowhere") and
+      f"--filename={os.path.expanduser('~').rstrip('/')}/" in dialogs[-1], dialogs[-1])
+os.environ["XDG_CURRENT_DESKTOP"] = "KDE"
+check("KDE: kdialog first",
+      server.pick_folder(TMP) == "/home/me/kde" and dialogs[-1][1:3] == ["--getexistingdirectory", TMP], dialogs[-1])
+answers["kdialog"] = (1, "")
+check("folder picker cancelled", server.pick_folder(TMP) is None)
+answers["kdialog"] = (255, "")
+check("a dialog that fails: the other one", server.pick_folder(TMP) == "/home/me/picked", dialogs[-2:])
+installed.clear()
+check("no dialog program: the browser asks instead", raises(lambda: server.pick_folder(TMP), LookupError))
+subprocess.run, server.shutil.which = real_run, real_which
 
 print("all passed" if not FAILS else f"{len(FAILS)} failed: {FAILS}")
 sys.exit(1 if FAILS else 0)

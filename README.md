@@ -36,10 +36,10 @@ your computer and internet speed (the biggest AI model is 80 GB); you only click
 2. In the extracted **survival-llm** folder, right-click the file **survival-llm** and choose **Run as a Program**, or
    run `./survival-llm` in a terminal. After the first time, open **Survival LLM** from your applications menu.
 
-   Its window uses the system's WebKitGTK, or the Qt that comes with the app when WebKitGTK isn't there. If neither
-   works, the app opens in your web browser and works the same; the log, `~/.survival-llm/app.log`, says why.
+   It opens in your web browser. To choose folders it uses the desktop's own folder dialog (zenity, or kdialog on
+   KDE) if one is installed, and otherwise asks for the folder's path.
 
-**Then** the app opens in its own window and walks you through setup:
+**Then** the app opens in its own window (on Linux, in your browser) and walks you through setup:
 1. **AI engine:** built into the Mac app. On Windows and Linux, one click downloads it (Ollama, 1.6 or 1.5 GB).
 2. **AI model:** it suggests the best one for your computer's memory (below) and downloads it.
 3. **Library:** "Everything" (8.8 GB download) or "Essentials" (1.3 GB, without Wikipedia and iFixit).
@@ -216,13 +216,11 @@ Set the version in `packaging/VERSION` first. Installed copies read `docs/update
 download the file for their system, check its size and SHA-256, and replace themselves with it.
 
 The Mac app bundles a portable Python, pywebview for its window, and Ollama. The Windows app bundles Python and
-pywebview and downloads Ollama on first use (it is 1.6 GB with its graphics-card libraries). The Linux app does the
-same, and shows its window with the system's own WebKitGTK or the Qt it bundles (`app/linux_window.py`).
+pywebview and downloads Ollama on first use (it is 1.6 GB with its graphics-card libraries). The Linux app bundles
+Python, downloads Ollama the same way, and opens in the browser.
 
 ## License
 
 Code: MIT ([LICENSE](LICENSE)). Library content keeps the license of its source ([SOURCES.md](SOURCES.md)).
-The Linux downloads include Qt and PySide6, unmodified, under the LGPL v3 ([source](https://code.qt.io/)); they are
-ordinary files in `python/lib/python3.12/site-packages/PySide6`, which you can replace with your own build.
 
 AI models make mistakes. Every answer shows its sources so you can check.
