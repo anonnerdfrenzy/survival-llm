@@ -113,27 +113,40 @@ class Library:
         if not words:
             return []
         terms = ['"' + w.replace('"', "") + '"' for w in words]
-        hits = []
-        for joiner in (" ", " OR "):  # all words first; any word if that finds too little
+        topic = topic if topic and topic != "any" else None
+        # A topic limits the matches here, before the best 300 are kept. Limited afterwards, a topic's articles
+        # can all be among the ones left out, and the search comes back empty.
+        # Each match's topic is looked up by id: the library has no index from a topic to its passages.
+        in_topic = ("AND (SELECT s.topic FROM passages p JOIN docs d ON d.id = p.doc_id "
+                    "JOIN sources s ON s.id = d.source_id WHERE p.id = fts.rowid) = ? ") if topic else ""
+        # All words first; any word if that finds too little. When the topic has too little with all words, the
+        # whole library is searched instead: on real questions it found the article the model needed more often
+        # than any word inside the topic did.
+        tries = ([(" ", topic)] if topic else []) + [(" ", None)] + ([(" OR ", None)] if len(words) > 1 else [])
+        hits, topic_first = [], {}
+        for joiner, limit_to in tries:
             hits = self.db.execute(
-                "SELECT rowid, rank FROM fts WHERE fts MATCH ? AND rank MATCH 'bm25(4.0, 1.0)' "
-                "ORDER BY rank LIMIT 300", (joiner.join(terms),)).fetchall()
-            if len(hits) >= 3 or len(words) == 1:
+                "SELECT fts.rowid, rank FROM fts WHERE fts MATCH ? AND rank MATCH 'bm25(4.0, 1.0)' "
+                f"{in_topic if limit_to else ''}ORDER BY rank LIMIT 300",
+                (joiner.join(terms), *([limit_to] if limit_to else []))).fetchall()
+            if len(hits) >= 3 or (len(words) == 1 and hits):
                 break
+            if limit_to:  # too few to stand alone, but the wider search could rank them out of sight
+                topic_first = dict(hits)
         if not hits:
             return []
-        rank = dict(hits)
+        rank = {**dict(hits), **topic_first}
         marks = ",".join("?" * len(rank))
         info = {r[0]: r for r in self.db.execute(
             "SELECT p.id, d.id, d.title, s.label, s.topic, d.file_id, p.offset, p.length, s.key, d.offset, d.length "
             f"FROM passages p JOIN docs d ON d.id = p.doc_id JOIN sources s ON s.id = d.source_id "
             f"WHERE p.id IN ({marks})", list(rank))}
         # BM25 ranks are negative (lower is better), so a weight above 1 moves a source up.
-        order = sorted(info, key=lambda pid: rank[pid] * AUTHORITY.get(info[pid][8], 1.0))
+        order = sorted(info, key=lambda pid: (pid not in topic_first, rank[pid] * AUTHORITY.get(info[pid][8], 1.0)))
         results, seen_docs, shown = [], set(), set()
         for pid in order:
             r = info[pid]
-            if r[1] in seen_docs or (topic and topic != "any" and r[4] != topic):
+            if r[1] in seen_docs:
                 continue
             seen_docs.add(r[1])
             body = self._read_bytes(r[5], r[9], r[10]).split(b"\n\n", 1)[-1]  # the article without its title header
